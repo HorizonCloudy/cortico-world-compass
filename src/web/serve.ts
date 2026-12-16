@@ -28,7 +28,7 @@ createServer(async (request, response) => {
     const info = await stat(path);
     response.writeHead(200, { 'Content-Type': file[1] + '; charset=utf-8',
       'Content-Length': info.size, 'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'self'; connect-src 'self' https://registry.npmjs.org https://raw.githubusercontent.com; img-src 'self' https://raw.githubusercontent.com; base-uri 'none'; frame-ancestors 'none'" });
+      'Content-Security-Policy': "default-src 'self'; connect-src 'self' https://registry.npmjs.org https://raw.githubusercontent.com; img-src 'self' https://raw.githubusercontent.com; media-src https://raw.githubusercontent.com; base-uri 'none'; frame-ancestors 'none'" });
     if (request.method === 'HEAD') response.end();
     else createReadStream(path).on('error', () => response.destroy()).pipe(response);
   } catch {

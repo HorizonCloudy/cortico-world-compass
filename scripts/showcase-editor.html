@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://raw.githubusercontent.com; media-src https://raw.githubusercontent.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>发现审核台 · 扩展指南针</title>
+<style>
+:root{color-scheme:light;--paper:#f3f6f5;--card:#fff;--ink:#172b25;--muted:#5b6c67;--edge:#d7e1dd;--brand:#096e56;--hint:#e5f5ee;--danger:#ad3b24;--em:#fff}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--paper:#101917;--card:#192620;--ink:#ebf4f1;--muted:#afbfb8;--edge:#354b42;--brand:#76e2bb;--hint:#233e32;--danger:#ffab91;--em:#15342b}}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:clamp(14px,3.5vw,48px);max-width:1250px;background:var(--paper);color:var(--ink);font:14px/1.65 system-ui,sans-serif;overflow-wrap:anywhere}
+header,.actions,.line,.panel-title{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+header,.panel-title{justify-content:space-between}
+h1,h2,h3,p{margin:0}
+h1{font-size:30px;letter-spacing:-.04em;line-height:1.45}
+h2{font-size:19px}
+small,.sub,p{font-size:13px;color:var(--muted)}
+.brand{font-size:13px;font-weight:690;letter-spacing:.08em;color:var(--brand)}
+main{display:grid;gap:20px;grid-template-columns:minmax(0,1.02fr) minmax(0,1fr);align-items:start}
+section{background:var(--card);border:1px solid var(--edge);border-radius:18px;box-shadow:0 7px 18px -16px #2339373a;min-width:0;padding:22px;display:grid;gap:14px}
+a{color:var(--brand);font-weight:600;text-underline-offset:3px}
+button,input,textarea,select,.upload{font:inherit;color:inherit;background:var(--card);border-radius:10px;border:1px solid var(--edge);padding:8px 12px;min-width:0}
+textarea,select,input[type=search]{width:100%}
+textarea{resize:vertical;font:13px/1.6 ui-monospace,monospace;background:var(--paper)}
+button,.upload{cursor:pointer;font-weight:600}
+button:not(:disabled):hover,.upload:hover{border-color:var(--brand)}
+button:disabled{opacity:.48;cursor:default}
+button.primary{background:var(--brand);color:var(--em);border-color:transparent}
+button.off{color:var(--danger)}
+#status{margin:18px 0;padding:12px 16px;color:var(--brand);background:var(--hint);border-radius:12px}
+#status.error{color:var(--danger);background:var(--card);border:1px solid var(--danger)}
+#queue{max-height:56vh;overflow:auto;margin:0;padding:0 6px 0 0}
+li{list-style:none;border-bottom:1px solid var(--edge);padding:13px 0}
+li:first-child{padding-top:0}
+li:last-child{border:none}
+li .actions{margin-top:7px}
+li button{padding:4px 11px;font-size:13px}
+#review{border-top:1px solid var(--edge);padding-top:12px;display:grid;gap:12px;min-width:0}
+#review p{color:var(--ink)}
+#review img,#review video{display:block;width:100%;max-height:330px;object-fit:contain;border-radius:9px;background:var(--paper)}
+#review label{display:flex;gap:8px;align-items:flex-start}
+#review input{margin-top:5px;accent-color:var(--brand)}
+#review:empty{display:none}
+#source{margin-top:20px}
+summary{cursor:pointer;font-weight:600}
+@media(max-width:790px){main{grid-template-columns:minmax(0,1fr)}section{padding:16px}#queue{max-height:420px}}
+</style>
+</head>
+<body>
+<header>
+<div><div class="brand">扩展指南针 / 维护者工具</div><h1>发现审核台</h1><p id="asof"></p></div>
+<div class="actions"><button id="import">导入现有清单</button><input type="file" id="file" accept=".json,application/json" hidden><button id="undo" disabled>撤销</button><button id="export" class="primary">导出清单</button></div>
+</header>
+<div id="status" role="status">只在本页编辑。关闭前请导出清单，更新仓库中的 data/showcase.json 后才会对外生效。</div>
+<main>
+<section>
+<div class="panel-title"><h2>核对作者投稿</h2><a href="https://github.com/Moyuntong/cortico-world-compass/issues" target="_blank" rel="noreferrer noopener">查看公开投稿 ↗</a></div>
+<p>粘贴作者提供的单条 JSON。点击预览会从 GitHub 读取图片，视频需手动播放。请先确认投稿来源可信。</p>
+<textarea maxlength="10000" aria-label="投稿 JSON" id="draft" rows="8" placeholder="在这里粘贴投稿内容"></textarea>
+<div class="actions"><button class="primary" id="preview">预览并核对</button><button id="dismiss">清空草稿</button></div>
+<div id="review"></div>
+</section>
+<section>
+<div class="panel-title"><h2>管理展示</h2><small id="summary"></small></div>
+<p>撤下投稿会恢复市场截图。隐藏作品会一并移除投稿，并阻止该包自动展示。收藏、搜索和榜单不受影响。</p>
+<div class="line"><input type="search" aria-label="搜索展示" id="search" placeholder="查找扩展名、包名或作者"></div>
+<select id="filter" aria-label="展示状态"><option value="all">全部状态</option><option value="creator">已审核投稿</option><option value="market">自动收录</option><option value="hidden">已隐藏</option></select>
+<ul id="queue"></ul>
+</section>
+</main>
+<details id="source"><summary>查看将要导出的文件</summary><textarea id="payload" aria-label="完整清单" readonly rows="10"></textarea></details>
+<!--STATE-->
+</body></html>

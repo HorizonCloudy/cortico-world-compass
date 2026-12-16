@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "compass_recommend",
-      "description": "按需求检索 Cortico 市场索引，按用途并列返回候选、公开能力线索与系统声明。",
+      "description": "主人想找、接入或推荐 Coo 扩展时用。query 保留原话和限制。复杂口语、别称可用 needs 补充常用名，按独立需求分项，保留功能组合。分项告诉主人扩展名、用途、在市场搜的完整包名。无需开界面。",
       "summary": {
         "zh": "按自然语言需求并列比较候选。",
         "en": "Find extensions for a list of needs."
@@ -15,7 +15,14 @@
         "properties": {
           "query": {
             "type": "string",
-            "description": "需求、包名、同类名称或开发构想"
+            "description": "1–1000 字。例：我想接入微信和 QQ"
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "可选，最多 8 项，每项 1–96 字。如 [\"微信\",\"QQ\"]。保留群聊等具体要求，勿猜包名。"
           },
           "compatibleOnly": {
             "type": "boolean",
@@ -29,7 +36,7 @@
     },
     {
       "name": "compass_compare",
-      "description": "按包名、扩展名或同类名称列出扩展的公开差异。",
+      "description": "按包名、扩展名或同类名称对比，最多 6 项。",
       "summary": {
         "zh": "比较同类扩展。",
         "en": "Compare extensions in the same group."
@@ -42,7 +49,7 @@
         "properties": {
           "query": {
             "type": "string",
-            "description": "需求、包名、同类名称或开发构想"
+            "description": "1–1000 字。例：我想接入微信和 QQ"
           },
           "compatibleOnly": {
             "type": "boolean",
@@ -56,7 +63,7 @@
     },
     {
       "name": "compass_check_idea",
-      "description": "查找与开发想法相似的市场条目和已公开的工具声明。",
+      "description": "查找与开发想法相似的市场条目，最多 5 项和各 4 个工具名。",
       "summary": {
         "zh": "检索扩展创意的现有方案。",
         "en": "Find existing extensions and their declared tools."
@@ -69,7 +76,7 @@
         "properties": {
           "query": {
             "type": "string",
-            "description": "需求、包名、同类名称或开发构想"
+            "description": "1–1000 字。例：我想接入微信和 QQ"
           },
           "compatibleOnly": {
             "type": "boolean",
@@ -83,7 +90,7 @@
     },
     {
       "name": "compass_open_overlay",
-      "description": "「打开扩展指南针」「打开推荐扩展」「打开扩展指南针桌面箱庭」均指打开桌面箱庭。应操作者的请求，在运行 Cortico 的电脑打开扩展指南针桌面箱庭。macOS 和支持 WebView2 的 Windows 优先打开透明置顶窗口，必要时打开浏览器。",
+      "description": "「打开扩展指南针」「打开推荐扩展」「打开扩展指南针桌面箱庭」均指打开桌面箱庭。应操作者的请求，在运行 Cortico 的电脑打开扩展指南针桌面箱庭。有对应原生组件时使用桌面浮窗。Windows 也可通过 Edge 应用窗口或默认浏览器打开。",
       "summary": {
         "zh": "打开扩展指南针桌面箱庭。",
         "en": "Open the Extension Compass desktop overlay."
@@ -102,8 +109,8 @@
       "type": "compass.extension_update_available",
       "trigger": "piggyback",
       "description": {
-        "zh": "发现已安装扩展的较新稳定版本。",
-        "en": "A newer stable version of an installed extension is available."
+        "zh": "已安装或已关注的扩展有较新稳定版本，随下一批事件提醒。",
+        "en": "An installed or followed extension has a new stable version."
       }
     },
     {

@@ -1,18 +1,27 @@
+import { newerStable } from '../compass/library.ts';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { ExtensionUpdateResult } from 'cortico/web/server.ts';
 
 const DAY = 24 * 60 * 60_000;
 
-type Update = ExtensionUpdateResult['updates'][number];
+type Update = ExtensionUpdateResult['updates'][number] & { followed?: boolean };
+
+export function mergeUpdates(installed: ExtensionUpdateResult, followed: Update[]): ExtensionUpdateResult {
+  const known = new Set(installed.updates.map(update => update.name));
+  return { ...installed, updates: [...installed.updates, ...followed.filter(update => !known.has(update.name))] };
+}
 
 export function isUpdateInterval(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 168;
 }
 
 export function newStableUpdates(updates: readonly Update[], notified: ReadonlyMap<string, string>): Update[] {
-  return updates.filter(update => /^\d+\.\d+\.\d+(?:\+[\da-z.-]+)?$/i.test(update.latestVersion)
-    && !update.problems.length && notified.get(update.name) !== update.latestVersion);
+  return updates.filter(update => {
+    const seen = notified.get(update.name);
+    return !update.problems.length && newerStable(update.latestVersion, update.installedVersion)
+      && (!seen || newerStable(update.latestVersion, seen));
+  });
 }
 
 export function startUpdateWatcher(options: {
@@ -49,8 +58,8 @@ export function startUpdateWatcher(options: {
     if (abort.signal.aborted || !options.enabled()) return;
     const updates = newStableUpdates(result.updates, notified);
     if (updates.length) await options.emit(updates);
-    const keep = new Set([...result.updates, ...result.errors].map(entry => entry.name));
-    const next = new Map([...notified].filter(([name]) => keep.has(name)));
+    // A temporary delisting, an offline check or marking the panel as read must not reset the watermark.
+    const next = new Map(notified);
     for (const update of updates) next.set(update.name, update.latestVersion);
     if (result.errors.length && !result.updates.length) return;
     await mkdir(dirname(options.path), { recursive: true });

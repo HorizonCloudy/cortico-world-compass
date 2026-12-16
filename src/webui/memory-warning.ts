@@ -1,4 +1,4 @@
-import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
+import type { CompassContext } from './context.ts';
 
 
 const copy = {
@@ -8,7 +8,7 @@ const copy = {
   ja: ['記憶拡張機能を確認', 'サードパーティーの記憶拡張機能は実装や検証の程度が異なります。公開説明だけでは記憶性能の向上は判断できません。まず Coo の内蔵記憶を使い、必要なら一度に一つだけ試してください。複数の機能による書き込みやコンテキストの重複に注意し、保存先と無効化後のデータの扱いを確認してください。', '記憶の検索結果を表示'],
 } as const;
 
-export function memoryCandidateNote(ctx: WebUiPanelContext, language: keyof typeof copy): HTMLDetailsElement {
+export function memoryCandidateNote(ctx: CompassContext, language: keyof typeof copy): HTMLDetailsElement {
   const [, body] = copy[language];
   const titles = { zh: '记忆类扩展 · 试用提示', 'zh-Hant': '記憶類擴充 · 試用提示',
     en: 'Memory extension · before trying', ja: '記憶拡張機能を試す前に' };
@@ -18,8 +18,8 @@ export function memoryCandidateNote(ctx: WebUiPanelContext, language: keyof type
   return note;
 }
 
-export function memoryWarning(ctx: WebUiPanelContext, language: keyof typeof copy, rerender: () => void) {
-  const [title, body] = copy[language];
+export function memoryWarning(ctx: CompassContext, language: keyof typeof copy, rerender: () => void) {
+  const [title, body, show] = copy[language];
   const banner = ctx.ui.h('div', 'un-cmp-memory-warning');
   banner.hidden = true;
   let state: 'new' | 'asking' | 'allowed' | 'deferred' = 'new';
@@ -31,14 +31,17 @@ export function memoryWarning(ctx: WebUiPanelContext, language: keyof typeof cop
     state = accepted ? 'allowed' : 'deferred';
     rerender();
   }
+  banner.append(ctx.ui.h('p', null, body), ctx.ui.button(show, {
+    size: 'sm', onClick: () => { state = 'allowed'; rerender(); },
+  }));
   return {
     banner,
     reset() { banner.hidden = true; },
     reenter() { if (state !== 'asking') state = 'new'; },
     visible<T>(rows: T[], isMemory: (row: T) => boolean): T[] {
-      banner.hidden = true;
       if (!rows.some(isMemory)) return rows;
       if (state === 'new') void ask();
+      if (state === 'deferred') banner.hidden = false;
       return state === 'allowed' ? rows : rows.filter(row => !isMemory(row));
     },
   };

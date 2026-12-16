@@ -1,11 +1,18 @@
-import { prepareRankingIssue, prepareRankingPreview, RANKING_INTERVAL_MS, type RankingIssue } from '../compass/ranking-issue.ts';
+import { createDiscover } from './showcase.ts';
+import { createLibraryUI } from './library.ts';
+import { libraryShelves } from '../compass/library.ts';
+import { curated, lightest, authorPicks } from '../compass/collections.ts';
+import { planNeeds, searchRestrictions, wantsLight } from '../compass/intent.ts';
+import { readOfficialCatalog } from '../compass/official.ts';
+import type { CompassContext } from './context.ts';
+import { prepareRankingIssue, prepareRankingPreview, RANKING_RETRY_MS, RANKING_INTERVAL_MS, type RankingIssue } from '../compass/ranking-issue.ts';
 import type { RegistryRanking } from '../world/registry-ranking.ts';
 import type { DownloadWindow, RankingDownloadResult } from '../world/ranking-downloads.ts';
 import { memoryCandidateNote, memoryWarning } from './memory-warning.ts';
 import { isMemoryExtension } from '../compass/memory.ts';
 import { renderIdeaResults } from './idea.ts';
 import { mergeLiveMarket, retainRankingCounts, type MarketResponse } from '../compass/live-market.ts';
-import type { Disposable, WebUiClientBundle, WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
+import type { Disposable, WebUiClientBundle } from 'cortico/web/shared/client-panel.ts';
 import { discoveryEvidence, qqPurposeGroups } from '../compass/evidence.ts';
 import { findByPurpose } from '../compass/guide.ts';
 import { isInstallableKind } from '../compass/install.ts';
@@ -14,8 +21,10 @@ import { buildRanking, matchRankingCandidates, isRisingCandidate, type RankingId
 import {
   compareCandidates,
   detectPlatform,
+  queryPlatform,
   isFresh,
   receipt,
+  retired,
   searchCatalog,
   searchCatalogGroups,
 } from '../compass/search.ts';
@@ -50,7 +59,10 @@ import {
 } from './theme.ts';
 
 type LayoutMode = 'grid' | 'list';
-type ActiveTab = 'explore' | 'rankings' | 'idea';
+type ActiveTab = 'explore' | 'discover' | 'rankings' | 'library' | 'idea';
+type Board = RankingId | 'picks' | 'light';
+type Shelf = keyof ReturnType<typeof libraryShelves>;
+const isDownloadBoard = (board: Board): board is RankingId => board === 'hot' || board === 'rising';
 type BrowseOrder = 'daily' | 'downloads' | 'votes' | 'updated' | 'name';
 type MatchOrder = 'relevance' | 'downloads' | 'votes' | 'updated';
 
@@ -94,7 +106,7 @@ function createCompassWatermark(doc: Document): SVGSVGElement {
   return svg;
 }
 
-function mount(ctx: WebUiPanelContext): void {
+export function mountCompass(ctx: CompassContext): void {
   const doc = ctx.root.ownerDocument;
   const signal = ctx.signal;
   const s = getPanelStrings(ctx.language);
@@ -102,15 +114,16 @@ function mount(ctx: WebUiPanelContext): void {
   const isZh = s.lang === 'zh' || s.lang === 'zh-Hant';
 
   // --- State (persisted via host ctx.memo) ---
-  const savedMarketKey = `complete-market-v1:${s.lang}`;
+  const savedMarketKey = `complete-market-v2:${s.lang}`;
   let catalog = ctx.memo.get<Catalog | null>(savedMarketKey, null);
   let pkgById = new Map(catalog?.packages.map(pkg => [pkg.id, pkg]));
-  const issues = ctx.memo.get<Partial<Record<RankingId, RankingIssue>>>(`ranking-issues-v1:${s.lang}`, {});
-  const attempts = ctx.memo.get<Partial<Record<RankingId, number>>>(`ranking-attempts-v1:${s.lang}`, {});
+  const issues = ctx.memo.get<Partial<Record<RankingId, RankingIssue>>>(`ranking-issues-v2:${s.lang}`, {});
+  const attempts = ctx.memo.get<Partial<Record<RankingId, number>>>(`ranking-attempts-v2:${s.lang}`, {});
   const refreshingIssues = new Set<RankingId>();
   const rankingPreviews: Partial<Record<RankingId, RankingIssue>> = {};
   let hostPlatform: Platform = detectPlatform(navigator.userAgent);
   let selectedPlatform: Platform = ctx.memo.get<Platform>('platform', hostPlatform);
+  let platformChosen = !!ctx.memo.get<string>('platform', '');
   let compatibleOnly = ctx.memo.get<boolean>('compatibleOnly', true);
   let layoutMode: LayoutMode = ctx.memo.get<LayoutMode>('layout', 'grid') === 'list' ? 'list' : 'grid';
   let pageSize = clampPageSize(ctx.memo.get<number>('pageSize', 24));
@@ -121,8 +134,10 @@ function mount(ctx: WebUiPanelContext): void {
   let officialOnly = false;
 
   let activeTab: ActiveTab = 'explore';
-  let activeRanking: RankingId = 'hot';
-  const rankingQueries: Record<RankingId, string> = { hot: '', rising: '' };
+  let activeRanking: Board = 'hot';
+  const rankingQueries: Record<Board, string> = { hot: '', rising: '', picks: '', light: '' };
+  let shelf: Shelf = 'all';
+  let libraryQuery = '';
   let activeCategory: CategoryKey = 'all';
   let activeSceneId = '';
   let submittedQuery = '';
@@ -135,7 +150,7 @@ function mount(ctx: WebUiPanelContext): void {
 
   interface SavedNav {
     activeTab: ActiveTab;
-    activeRanking: RankingId;
+    activeRanking: Board;
     activeCategory: CategoryKey;
     activeSceneId: string;
     submittedQuery: string;
@@ -179,17 +194,40 @@ function mount(ctx: WebUiPanelContext): void {
   crest.setAttribute('aria-hidden', 'true');
   crest.append(svgIcon(doc, 'compass', 19));
 
+  const books = createLibraryUI(ctx, s.lang, () => {
+    if (activeTab === 'library') renderAll();
+    books.sync(root);
+    if (activeDrawerRoot) books.sync(activeDrawerRoot);
+    updateBadge();
+  });
+  // The floating window shares host state. Re-read it when returning to My Library.
+  doc.defaultView?.addEventListener('focus', () => {
+    if (activeTab === 'library') void books.load();
+  }, { signal });
+  const ls = books.s;
+  const discover = createDiscover(ctx, {
+    open: pkg => openDrawerFor(receipt(pkg, selectedPlatform)),
+    bookmarks: pkg => books.controls(pkg, true),
+    redraw: () => { if (activeTab === 'discover') renderContentOnly(); },
+  });
   const modeSeg = ctx.ui.segmented(
     [
       { value: 'explore', label: s.tabExplore },
+      { value: 'discover', label: discover.copy.title },
       { value: 'rankings', label: s.tabRankings },
+      { value: 'library', label: ls.mine },
       { value: 'idea', label: s.tabIdea },
     ],
     {
       size: 'sm',
       value: activeTab,
       onSelect: (val) => {
-        activeTab = val === 'rankings' ? 'rankings' : val === 'idea' ? 'idea' : 'explore';
+        activeTab = val === 'discover' || val === 'rankings' || val === 'idea' || val === 'library' ? val : 'explore';
+        if (activeTab === 'library') {
+          shelf = 'all';
+          libraryQuery = '';
+          void books.load();
+        }
         selectedAuthor = '';
         returnFromAuthor = null;
         currentPageIdx = 0;
@@ -198,7 +236,26 @@ function mount(ctx: WebUiPanelContext): void {
       },
     },
   );
-  deckBrand.append(crest, modeSeg.el);
+  const badge = ctx.ui.h('button', 'un-cmp-change-count');
+  badge.type = 'button';
+  badge.hidden = true;
+  badge.addEventListener('click', () => {
+    activeTab = 'library';
+    modeSeg.setValue(activeTab);
+    shelf = 'changes';
+    libraryQuery = '';
+    currentPageIdx = 0;
+    selectedAuthor = '';
+    returnFromAuthor = null;
+    syncSearchBarMode();
+    renderAll();
+  }, { signal });
+  function updateBadge() {
+    const count = libraryShelves(books.state, pkgById).changes.length;
+    badge.hidden = !count;
+    badge.textContent = ls.changes + ' ' + count;
+  }
+  deckBrand.append(crest, modeSeg.el, badge);
 
   const deckEnv = ctx.ui.h('div', 'un-cmp-controls');
   const platformSelect = ctx.ui.select({
@@ -209,6 +266,7 @@ function mount(ctx: WebUiPanelContext): void {
       label: s.platforms[key],
     })),
     onChange: (val) => {
+      platformChosen = true;
       selectedPlatform = val as Platform;
       ctx.memo.set('platform', selectedPlatform);
       currentPageIdx = 0;
@@ -273,9 +331,9 @@ function mount(ctx: WebUiPanelContext): void {
   }, { signal });
   deckEnv.append(platformSelect, compatCheck.el, officialFilter, layoutSwitch);
   const refreshMarket = ctx.ui.button(isZh ? '刷新市场' : 'Refresh market', {
-    size: 'sm', onClick: () => { void loadInitial(); },
+    size: 'sm', onClick: () => { void loadInitial().then(() => refreshRankings()); },
   });
-  deckEnv.append(refreshMarket);
+  if (ctx.standalone !== 'file') deckEnv.append(refreshMarket);
   deckTop.append(deckBrand, deckEnv);
 
 
@@ -303,6 +361,16 @@ function mount(ctx: WebUiPanelContext): void {
       return;
     }
 
+    if (activeTab === 'discover') {
+      discover.search(text);
+      renderAll();
+      return;
+    }
+    if (activeTab === 'library') {
+      libraryQuery = text;
+      renderAll();
+      return;
+    }
     if (activeTab === 'rankings') {
       rankingQueries[activeRanking] = text;
       renderAll();
@@ -315,6 +383,12 @@ function mount(ctx: WebUiPanelContext): void {
     matchOrder = 'relevance';
     submittedQuery = text;
     if (text) activeCategory = 'all';
+    const target = catalog && queryPlatform(catalog, text);
+    if (target && target !== 'unknown') {
+      platformChosen = true;
+      selectedPlatform = target;
+      platformSelect.value = target;
+    }
     syncSearchBarMode();
     renderAll();
   };
@@ -332,6 +406,13 @@ function mount(ctx: WebUiPanelContext): void {
           renderAll();
         } else if (activeTab === 'rankings' && rankingQueries[activeRanking]) {
           rankingQueries[activeRanking] = '';
+          currentPageIdx = 0;
+          renderAll();
+        } else if (activeTab === 'discover' && discover.query) {
+          discover.search('');
+          renderAll();
+        } else if (activeTab === 'library' && libraryQuery) {
+          libraryQuery = '';
           currentPageIdx = 0;
           renderAll();
         } else if (activeTab === 'explore' && submittedQuery) {
@@ -352,6 +433,11 @@ function mount(ctx: WebUiPanelContext): void {
     if (activeTab === 'idea') {
       submittedIdea = '';
       editedIdeaRequirements = undefined;
+    } else if (activeTab === 'discover') {
+      discover.search('');
+    } else if (activeTab === 'library') {
+      libraryQuery = '';
+      currentPageIdx = 0;
     } else if (activeTab === 'rankings') {
       rankingQueries[activeRanking] = '';
       currentPageIdx = 0;
@@ -378,14 +464,14 @@ function mount(ctx: WebUiPanelContext): void {
       searchSubmitBtn.textContent = s.ideaSubmit;
     } else {
       searchIconSlot.replaceChildren(svgIcon(doc, 'magnifying-glass', 17));
-      searchInput.placeholder = activeTab === 'rankings'
+      searchInput.placeholder = activeTab === 'discover' ? discover.copy.search : activeTab === 'library' ? ls.search : activeTab === 'rankings'
         ? (isZh ? '搜索当前榜单的扩展、包名或作者' : 'Search the current ranking by extension, package, or author')
         : s.searchPlaceholder;
-      searchInput.value = activeTab === 'rankings' ? rankingQueries[activeRanking] : submittedQuery;
+      searchInput.value = activeTab === 'discover' ? discover.query : activeTab === 'library' ? libraryQuery : activeTab === 'rankings' ? rankingQueries[activeRanking] : submittedQuery;
       searchSubmitBtn.textContent = s.searchSubmit;
     }
     clearBtn.hidden = !searchInput.value;
-    layoutSwitch.hidden = activeTab === 'idea';
+    layoutSwitch.hidden = activeTab === 'idea' || activeTab === 'discover';
   };
   syncSearchBarMode();
 
@@ -401,8 +487,8 @@ function mount(ctx: WebUiPanelContext): void {
   const rankingBar = ctx.ui.h('nav', 'un-cmp-cats');
   rankingBar.hidden = true;
   rankingBar.setAttribute('aria-label', s.tabRankings);
-  const rankingTabs = (['hot', 'rising'] as const).map(id => {
-    const button = ctx.ui.h('button', 'un-cmp-cat-pill', id === 'hot' ? s.rankingHotTab : s.rankingRisingTab);
+  const rankingTabs = (['hot', 'rising', 'picks', 'light'] as const).map(id => {
+    const button = ctx.ui.h('button', 'un-cmp-cat-pill', id === 'picks' ? ls.curator : id === 'light' ? ls.light : id === 'hot' ? s.rankingHotTab : s.rankingRisingTab);
     button.type = 'button';
     button.dataset.tone = 'accent';
     button.addEventListener('click', () => {
@@ -420,7 +506,7 @@ function mount(ctx: WebUiPanelContext): void {
   refreshRanking.type = 'button';
   refreshRanking.addEventListener('click', async () => {
     const board = activeRanking;
-    if (refreshingIssues.size || refreshing || refreshRanking.disabled) return;
+    if (!isDownloadBoard(board) || refreshingIssues.size || refreshing || refreshRanking.disabled) return;
     refreshRanking.disabled = true;
     try {
       if (!catalog || !marketComplete || (board === 'rising' && !freshIndex)) await loadInitial();
@@ -430,7 +516,18 @@ function mount(ctx: WebUiPanelContext): void {
     }
   }, { signal });
   rankingActions.append(refreshRanking);
-  deck.append(deckTop, searchCapsule, categoryBar, rankingBar, rankingActions, sceneBar, marketStatus);
+  const shelfBar = ctx.ui.h('nav', 'un-cmp-shelves');
+  shelfBar.setAttribute('aria-label', ls.mine);
+  shelfBar.hidden = true;
+  const examples = ctx.ui.h('div', 'un-cmp-examples');
+  examples.hidden = true;
+  for (const text of isZh ? ['接入微信和 QQ', '把群语音转成文字', '听歌和查天气'] : ['WeChat and QQ', 'Speech to text', 'Weather']) {
+    const sample = ctx.ui.h('button', 'un-cmp-scene-pill', text);
+    sample.type = 'button';
+    sample.addEventListener('click', () => submitPrimaryInput(text), { signal });
+    examples.append(sample);
+  }
+  deck.append(deckTop, searchCapsule, examples, categoryBar, rankingBar, rankingActions, shelfBar, sceneBar, marketStatus);
 
   // --- Secondary Context Bars & Main Body ---
   const subBar = ctx.ui.h('div', 'un-cmp-subbar');
@@ -470,7 +567,7 @@ function mount(ctx: WebUiPanelContext): void {
       interval.value = String(saved.hours);
       const intervalLabel = ctx.ui.h('label', 'un-cmp-update-interval', isZh ? '检查间隔（小时）' : 'Check interval (hours)');
       intervalLabel.append(interval);
-      const control = ctx.ui.checkbox(isZh ? '启用更新提醒' : 'Enable update reminders', {
+      const control = ctx.ui.checkbox(isZh ? '提醒已安装扩展更新' : 'Installed package notifications', {
         checked: saved.enabled, onChange: checked => { void save(checked, saved.hours); },
       });
       const saveButton = ctx.ui.button(isZh ? '保存间隔' : 'Save interval', {
@@ -502,7 +599,9 @@ function mount(ctx: WebUiPanelContext): void {
       updateSettings.addEventListener('toggle', () => { if (!updateSettings.open) message.remove(); }, { once: true, signal });
     }
   }, { signal });
-  root.append(deck, subBar, metaBar, memoryGate.banner, contentArea, updateSettings, compareTray);
+  root.append(deck, subBar, metaBar, memoryGate.banner, contentArea);
+  if (!ctx.standalone) root.append(updateSettings);
+  root.append(compareTray);
 
   // =========================================================================
   // 2. Compare Selection & Drawer Orchestration
@@ -631,6 +730,8 @@ function mount(ctx: WebUiPanelContext): void {
       onOpenAuthor: (author) => openAuthorView(author),
       onToggleCompare: (pkgId) => toggleCompare(pkgId),
       isInCompare,
+      libraryControls: item => books.controls(item),
+      showcase: discover.feed,
       onInstalledChange: () => renderContentOnly(),
     });
     activeDrawerHandle = handle;
@@ -818,6 +919,7 @@ function mount(ctx: WebUiPanelContext): void {
     const ctxFp = rawPkg ? summarizeContext(rawPkg) : { tier: null, chars: item.context.chars, tools: item.context.tools };
 
     const card = ctx.ui.h('article', 'un-cmp-card');
+    card.dataset.package = item.id;
     card.dataset.tone = secMeta.tone;
 
     card.addEventListener('click', (ev) => {
@@ -897,6 +999,9 @@ function mount(ctx: WebUiPanelContext): void {
     headRow.append(headRight);
     body.append(headRow);
 
+    if (item.curatorNote) body.append(ctx.ui.h('p', 'un-cmp-curator-note', item.curatorNote));
+    const update = books.changes(item);
+    if (update && activeTab === 'library') body.append(update);
     // Concise 2-line description
     if (item.description) {
       const descEl = ctx.ui.h('p', 'un-cmp-card-desc', item.description);
@@ -950,7 +1055,8 @@ function mount(ctx: WebUiPanelContext): void {
 
     if (chips.length > 0) {
       const tagRow = ctx.ui.h('div', 'un-cmp-card-tags');
-      tagRow.append(...chips.slice(0, 4));
+      const priority = (chip: HTMLElement) => chip.classList.contains('is-danger') ? 2 : chip.classList.contains('is-warn') ? 1 : 0;
+      tagRow.append(...chips.sort((a, b) => priority(b) - priority(a)).slice(0, 4));
       body.append(tagRow);
     }
 
@@ -960,13 +1066,14 @@ function mount(ctx: WebUiPanelContext): void {
 
     const pkgBtn = ctx.ui.h('button', 'un-cmp-pkg-copy un-cmp-num');
     pkgBtn.type = 'button';
-    pkgBtn.title = s.copyPackageId;
+    pkgBtn.title = s.copyPackageId + ' · ' + item.id;
+    pkgBtn.setAttribute('aria-label', pkgBtn.title);
     pkgBtn.append(ctx.ui.h('span', null, item.id), svgIcon(doc, 'copy', 12, 'un-cmp-copy-ico'));
     pkgBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       void services.copyPackageId(item.id);
     }, { signal });
-    footLeft.append(pkgBtn);
+    foot.append(pkgBtn);
 
     const author = authorOf(item);
     if (author) {
@@ -1001,6 +1108,8 @@ function mount(ctx: WebUiPanelContext): void {
     }
 
     const footRight = ctx.ui.h('div', 'un-cmp-foot-acts');
+    const inLibrary = activeTab === 'library';
+    footRight.append(books.controls(item, !inLibrary, inLibrary));
     if (deprecated || replacementSig) {
       const replacementPkg = replacementSig && catalog?.packages.find((p) => p.id === replacementSig.evidence && p.id !== item.id);
       if (replacementPkg) {
@@ -1013,7 +1122,7 @@ function mount(ctx: WebUiPanelContext): void {
         });
         footRight.append(repBtn);
       }
-    } else if (isInstallableKind(rawPkg?.kind)) {
+    } else if (services.canInstall && isInstallableKind(rawPkg?.kind)) {
       const done = services.isInstalled(item.id, item.version);
       const actBtn = ctx.ui.h('button', done ? 'un-cmp-act-icon is-done' : 'un-cmp-act-icon');
       actBtn.type = 'button';
@@ -1072,7 +1181,7 @@ function mount(ctx: WebUiPanelContext): void {
           localPage = next;
           if (useGlobalPage) currentPageIdx = next;
           paint();
-          root.scrollIntoView({ block: 'start', behavior: 'auto' });
+          (useGlobalPage ? root : parent).scrollIntoView({ block: 'start', behavior: 'auto' });
         }),
       );
     };
@@ -1176,7 +1285,7 @@ function mount(ctx: WebUiPanelContext): void {
     subBar.replaceChildren();
     const backBtn = ctx.ui.button('', { size: 'sm', onClick: opts.onBack });
     backBtn.classList.add('un-cmp-back-btn');
-    backBtn.append(svgIcon(doc, 'arrow-left', 14), ctx.ui.h('span', null, opts.backLabel));
+    backBtn.append(svgIcon(doc, 'arrow-left', 14), ctx.ui.h('span', null, opts.backLabel.replace(/^←\s*/, '')));
 
     const head = ctx.ui.h('div', 'un-cmp-sub-head');
     head.append(ctx.ui.h('div', 'un-cmp-sub-title', opts.title));
@@ -1209,7 +1318,7 @@ function mount(ctx: WebUiPanelContext): void {
         return tb - ta || a.id.localeCompare(b.id);
       }
       if (order === 'name') return a.id.localeCompare(b.id);
-      return dailyRotationHash(seed, a.id) - dailyRotationHash(seed, b.id) || a.id.localeCompare(b.id);
+      return Number(retired(a)) - Number(retired(b)) || dailyRotationHash(seed, a.id) - dailyRotationHash(seed, b.id) || a.id.localeCompare(b.id);
     });
   }
 
@@ -1227,6 +1336,13 @@ function mount(ctx: WebUiPanelContext): void {
       });
     }
     return ordered;
+  }
+
+  function askCoo(text: string) {
+    const prompt = isZh
+      ? '请用扩展指南针查找下面的需求。先把口语或别称还原成常用名称，再按需求列出扩展名、市场里可搜的完整包名和限制。没有明确匹配请说明。\n' + text
+      : 'Use Extension Compass to interpret nicknames and list each matching extension and its exact marketplace package ID. Flag any gaps.\n' + text;
+    return ctx.ui.copyButton(prompt, { label: isZh ? '复制问题去问 Coo' : 'Copy question for Coo', size: 'sm' });
   }
 
   function renderEmptyWithRecovery(message: string): void {
@@ -1248,6 +1364,7 @@ function mount(ctx: WebUiPanelContext): void {
     if (submittedQuery || activeSceneId || activeCategory !== 'all' || selectedAuthor || officialOnly) {
       acts.append(ctx.ui.button(s.resetSearch, { size: 'sm', onClick: resetAllFilters }));
     }
+    if (activeTab === 'explore' && submittedQuery) acts.append(askCoo(submittedQuery));
     if (acts.children.length > 0) box.append(acts);
     contentArea.replaceChildren(box);
   }
@@ -1303,14 +1420,108 @@ function mount(ctx: WebUiPanelContext): void {
   // =========================================================================
   // 6. Main Content Dispatcher
   // =========================================================================
+  function renderLibrary(): void {
+    renderSubBar(null);
+    const state = books.state;
+    const ids = libraryShelves(state, pkgById);
+    const symbols = { all: 'all', favorites: 'favorite', following: 'follow', changes: 'changes' } as const;
+    shelfBar.replaceChildren();
+    for (const key of Object.keys(symbols) as Shelf[]) {
+      const tab = ctx.ui.h('button', 'un-cmp-shelf');
+      tab.type = 'button';
+      tab.dataset.shelf = key;
+      tab.append(books.icon(symbols[key]), ctx.ui.h('span', null, ls[key]),
+        ctx.ui.h('strong', 'un-cmp-num', String(ids[key].length)));
+      tab.setAttribute('aria-pressed', String(key === shelf));
+      tab.addEventListener('click', () => {
+        shelf = key;
+        currentPageIdx = 0;
+        renderAll();
+        shelfBar.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+      });
+      shelfBar.append(tab);
+    }
+    metaBar.hidden = true;
+    metaBar.replaceChildren();
+    if (books.error) {
+      contentArea.append(ctx.ui.placeholder(ls.unavailable),
+        ctx.ui.button(isZh ? '重试' : 'Retry', { onClick: () => void books.load() }));
+      return;
+    }
+    if (!books.loaded) { contentArea.append(ctx.ui.placeholder(s.loadingSnapshot)); return; }
+    const host = ctx.standalone !== 'web' && ctx.standalone !== 'file';
+    const info = ctx.ui.h('div', 'un-cmp-library-info');
+    if (host) {
+      const control = ctx.ui.checkbox(ls.notify, {
+        checked: state.notifyFollowed, onChange: value => {
+          control.input.disabled = true;
+          void books.edit({ action: 'notify', value });
+        },
+      });
+      info.append(control.el);
+    }
+    info.append(ctx.ui.h('span', 'un-cmp-muted', host ? ls.host : ls.web));
+    const selected = ids[shelf];
+    renderMetaBar([info], selected.length > 12 ? [makePageSizeSelect()] : []);
+    if (!selected.length) {
+      const box = ctx.ui.h('div', 'un-cmp-library-empty');
+      const title = { all: ls.emptyAll, favorites: ls.empty, following: ls.emptyFollow, changes: ls.emptyChanges };
+      box.append(books.icon(symbols[shelf]), ctx.ui.h('strong', null, title[shelf]));
+      if (shelf === 'all') box.append(ctx.ui.h('span', 'un-cmp-muted', ls.start));
+      box.append(ctx.ui.button(s.tabExplore, { size: 'sm', onClick: resetAllFilters }));
+      contentArea.append(box);
+      return;
+    }
+    const available = selected.flatMap(id => pkgById.get(id) ?? []);
+    const visible = matchRankingCandidates(available, libraryQuery);
+    const missing = selected.filter(id => !pkgById.has(id) && id.toLowerCase().includes(libraryQuery.trim().toLowerCase()));
+    if (!visible.length && !missing.length) {
+      const reset = () => {
+        libraryQuery = '';
+        currentPageIdx = 0;
+        syncSearchBarMode();
+        renderAll();
+      };
+      contentArea.append(ctx.ui.placeholder(ls.noMatch), ctx.ui.button(s.resetSearch, { size: 'sm', onClick: reset }));
+      return;
+    }
+    renderEntryList(visible.map(pkg => receipt(pkg, selectedPlatform)), contentArea, true, true);
+    // A package can disappear from the catalog. Its owner must still be able to remove it.
+    for (const id of missing) {
+      const line = ctx.ui.h('div', 'un-cmp-change');
+      line.append(ctx.ui.h('span', null, id + ' · ' + ls.absent));
+      for (const action of ['follow', 'favorite'] as const) {
+        const saved = action === 'favorite';
+        if (!(saved ? ids.favorites : ids.following).includes(id)) continue;
+        line.append(ctx.ui.button(saved ? ls.unsave : ls.unfollow, { size: 'sm',
+          onClick: () => void books.edit({ id, action, value: false }) }));
+      }
+      contentArea.append(line);
+    }
+  }
+
+
   function renderContentOnly(): void {
     if (!catalog && activeTab !== 'rankings') return;
     memoryGate.reset();
     contentArea.replaceChildren();
 
+    if (activeTab === 'discover' && catalog) {
+      renderSubBar(null);
+      metaBar.replaceChildren();
+      metaBar.hidden = true;
+      discover.render(contentArea, getFilteredPackages(), catalog.packages);
+      return;
+    }
+
     // Idea Radar tab
     if (activeTab === 'idea') {
       renderIdeaRadar();
+      return;
+    }
+
+    if (activeTab === 'library') {
+      renderLibrary();
       return;
     }
 
@@ -1333,6 +1544,26 @@ function mount(ctx: WebUiPanelContext): void {
         }));
         contentArea.append(row);
       };
+      if (!isDownloadBoard(activeRanking)) {
+        const pool = getFilteredPackages();
+        const picks = activeRanking === 'picks';
+        const rows = picks
+          ? curated(pool).map(({ pkg, rank, reason }) => ({ ...receipt(pkg, selectedPlatform), rank, curatorNote: reason }))
+          : lightest(pool).map(({ pkg, rank, tokens }) => ({
+            ...receipt(pkg, selectedPlatform), rank, metricMain: '≈ ' + formatNum.format(tokens) + ' tokens',
+          }));
+        const ids = matches(pool);
+        const visible = ids ? rows.filter(row => ids.has(row.id)) : rows;
+        contentArea.append(ctx.ui.h('p', 'un-cmp-desc un-cmp-rule', picks ? ls.picksRule : ls.lightRule));
+        if (picks && !authorPicks.length) {
+          const empty = ctx.ui.h('div', 'un-cmp-curator-empty');
+          empty.append(svgIcon(doc, 'compass', 28), ctx.ui.h('strong', null, ls.emptyPicks));
+          contentArea.append(empty);
+        } else if (!visible.length && query) renderMiss();
+        else if (!visible.length) contentArea.append(ctx.ui.placeholder(s.rankingEmpty));
+        else renderEntryList(visible, contentArea, true, true);
+        return;
+      }
       const issue = issues[activeRanking];
       if (!issue) {
         const preview = rankingPreviews[activeRanking] ?? (catalog ? prepareRankingPreview(catalog, activeRanking, Date.now()) : null);
@@ -1345,7 +1576,7 @@ function mount(ctx: WebUiPanelContext): void {
           (!compatibleOnly || resolveOsCompat(pkg, selectedPlatform).allowed)
           && (!officialOnly || pkg.score.official || pkg.score.certified),
         ).sort((a, b) => a.id.localeCompare(b.id));
-        const countOf = (pkg: Package) => rising ? pkg.score.adjusted : pkg.score.downloads;
+        const countOf = (pkg: Package) => rising ? pkg.score.weekly : pkg.score.downloads;
         const observed = candidates.filter(pkg => countOf(pkg) !== null);
         const fetching = refreshingIssues.has(activeRanking);
         const note = fetching ? (isZh ? '正在补取下载统计。' : 'Fetching download statistics.')
@@ -1374,7 +1605,15 @@ function mount(ctx: WebUiPanelContext): void {
         }), contentArea, true, true);
         return;
       }
-      const packages = issue.catalog.packages.filter(pkg =>
+      // A previous complete board may still include an older or withdrawn release.
+      // Keep its counts, but render only current items and never offer a stale install target.
+      const packages = issue.catalog.packages.flatMap(row => {
+        const current = pkgById.get(row.id);
+        if (!current) return [];
+        return [{ ...current, fresh: row.fresh, score: { ...current.score, window: row.score.window,
+          downloads: activeRanking === 'hot' ? row.score.downloads : current.score.downloads,
+          weekly: activeRanking === 'rising' ? row.score.weekly : current.score.weekly } }];
+      }).filter(pkg =>
         (!compatibleOnly || resolveOsCompat(pkg, selectedPlatform).allowed)
         && (!officialOnly || pkg.score.official || pkg.score.certified),
       );
@@ -1387,7 +1626,9 @@ function mount(ctx: WebUiPanelContext): void {
           : `First released in the last ${board.officialNewDays} days · ranked by 7-day npm downloads`;
       const updated = new Date(issue.publishedAt).toLocaleString(s.locale);
       contentArea.append(ctx.ui.h('p', 'un-cmp-desc un-cmp-rule', ruleNote),
-        ctx.ui.h('p', 'un-cmp-muted', isZh ? `榜单更新于 ${updated} · 每 6 小时检查一次` : `Ranking updated ${updated} · checked every 6 hours`));
+        ctx.ui.h('p', 'un-cmp-muted', issue.source === 'catalog'
+          ? (isZh ? '官方目录下载快照 · 读取于 ' + updated : 'Official catalog snapshot · read ' + updated)
+          : (isZh ? '榜单更新于 ' + updated + ' · 每 6 小时检查一次' : 'Ranking updated ' + updated + ' · checked every 6 hours')));
       if (issue.source === 'registry') contentArea.append(ctx.ui.h('p', 'un-cmp-muted', isZh
         ? '数据来源：npm 实时搜索的滚动下载统计。' : 'Source: rolling download counts from live npm search.'));
       if ((attempts[activeRanking] ?? 0) > issue.publishedAt && !refreshingIssues.has(activeRanking)) {
@@ -1448,7 +1689,11 @@ function mount(ctx: WebUiPanelContext): void {
 
     // Search / Multi-Need Recommendation View
     if (submittedQuery) {
-      const qqOverview = /^(?:qq(?:\s*群(?:聊)?)?|onebot|napcat)$/i.test(submittedQuery.trim());
+      const plan = planNeeds(catalog, submittedQuery);
+      const { needs, omitted } = plan;
+      const filters = searchRestrictions(submittedQuery).map(rule => rule.label);
+      const qqOverview = needs.length === 1 && !filters.length && !wantsLight(submittedQuery)
+        && /^(?:qq(?:\s*群(?:聊)?)?|onebot|napcat)$/i.test(needs[0].term);
       const purposeGroups = qqOverview
         ? qqPurposeGroups(filteredCatalog.packages).filter(group => group.packages.length)
         : catalogPurposeGroups(filteredCatalog.packages, submittedQuery);
@@ -1460,8 +1705,16 @@ function mount(ctx: WebUiPanelContext): void {
         renderMetaBar([], [makePageSizeSelect()]);
         if (!total) renderEmptyWithRecovery(s.noResults);
         else contentArea.append(ctx.ui.h('p', 'un-cmp-muted', isZh
-          ? '每个扩展只按主要用途显示一次，其他能力在卡片和对比表里查看。'
-          : 'Each extension appears once under its primary purpose. View other capabilities on its card or in comparison.'));
+          ? '下方按主要用途分组，点开查看全部。卡片上的天平可加入对比。'
+          : 'Expand a purpose below. Select the scales on a card to compare extensions.'));
+        const exactName = submittedQuery.trim().normalize('NFKC').toLowerCase();
+        const direct = searchCatalogGroups(filteredCatalog, submittedQuery, { platform: selectedPlatform, compatibleOnly: false }, plan)[0]?.hits
+          .filter(hit => !retired(hit.item)).filter(hit => hit.item.name.normalize('NFKC').toLowerCase() === exactName || (qqOverview && hit.evidence.length))
+          .slice(0, 3) ?? [];
+        if (direct.length) {
+          contentArea.append(ctx.ui.section(isZh ? '优先查看' : 'Top matches'));
+          renderEntryList(direct.map(({ item, evidence }) => ({ ...receipt(item, selectedPlatform), searchEvidence: evidence })), contentArea, true);
+        }
         for (const group of groups) {
           const details = ctx.ui.h('details', 'un-cmp-need-group un-cmp-qq-purpose');
           const label = isZh ? group.title : group.titleEn;
@@ -1479,32 +1732,73 @@ function mount(ctx: WebUiPanelContext): void {
         }
         return;
       }
-      const groups = searchCatalogGroups(filteredCatalog, submittedQuery, { platform: selectedPlatform, compatibleOnly: false });
-      const total = groups.reduce((sum, group) => sum + group.hits.length, 0);
+      const groups = searchCatalogGroups(filteredCatalog, submittedQuery, { platform: selectedPlatform, compatibleOnly: false }, plan);
+      const total = new Set(groups.flatMap(group => group.hits.map(hit => hit.item.id))).size;
       renderSubBar({
         backLabel: s.backHome,
         onBack: resetAllFilters,
         title: s.searchPageTitle(submittedQuery),
         desc: s.searchPageSub(total),
       });
-      renderMetaBar([], [makeMatchSortSelect(), makePageSizeSelect()]);
-      if (!total) {
-        renderEmptyWithRecovery(s.noResults);
+      const grouped = groups.length > 1;
+      const shortcuts = ctx.ui.h('nav', 'un-cmp-needs-nav');
+      shortcuts.setAttribute('aria-label', isZh ? '跳到对应需求' : 'Jump to a need');
+      renderMetaBar(grouped ? [shortcuts] : [], [makeMatchSortSelect(), makePageSizeSelect()]);
+      if (filters.length) contentArea.append(ctx.ui.h('p', 'un-cmp-muted', filters.join(' · ')));
+      if (omitted) contentArea.append(ctx.ui.h('p', 'un-cmp-muted', isZh
+        ? '一次最多查看 8 项需求，还有 ' + omitted + ' 项请分开搜索。'
+        : 'Up to 8 needs per search. Search the remaining ' + omitted + ' separately.'));
+      if (!total && groups.length <= 1) {
+        renderEmptyWithRecovery(filters.length ? filters.join(' · ') + ' · ' + s.noResults : s.noResults);
         return;
       }
       for (const group of groups) {
-        const grouped = groups.length > 1;
         const parent = grouped ? ctx.ui.h('section', 'un-cmp-need-group') : contentArea;
-        if (grouped) parent.append(ctx.ui.section(group.query, s.sectionPageSub(group.hits.length)));
+        const heading = ctx.ui.h('div', 'un-cmp-need-heading');
+        if (grouped) {
+          parent.tabIndex = -1;
+          const label = group.term;
+          heading.append(ctx.ui.h('strong', null, label),
+            ctx.ui.h('span', 'un-cmp-muted', s.sectionPageSub(group.hits.length)));
+          parent.append(heading);
+          const jump = ctx.ui.h('button', 'un-cmp-scene-pill', label + ' · ' + group.hits.length);
+          jump.type = 'button';
+          jump.addEventListener('click', () => {
+            parent.focus({ preventScroll: true });
+            parent.scrollIntoView({ block: 'start' });
+          });
+          shortcuts.append(jump);
+        }
         const fallbackGame = group.hits[0]?.fallbackGame;
         if (fallbackGame) parent.append(ctx.ui.placeholder(isZh
           ? `未找到明确提及「${fallbackGame}」的扩展，以下是其他游戏相关扩展。`
           : `No extension explicitly mentions “${fallbackGame}”. Related game extensions are shown below.`));
         const entries = compareCandidates(group.hits.map(hit => hit.item), selectedPlatform);
-        if (entries.length) renderEntryList(sortMatchedEntries(entries.map((entry, index) => ({
-          ...entry, searchEvidence: group.hits[index]!.evidence, searchMissing: group.hits[index]!.missing,
-        }))), parent, true, !grouped);
-        else parent.append(ctx.ui.placeholder(s.noResults));
+        if (entries.length) {
+          const sorted = sortMatchedEntries(entries.map((entry, index) => ({
+            ...entry, searchEvidence: group.hits[index]!.evidence, searchMissing: group.hits[index]!.missing,
+          })));
+          if (!grouped || sorted.length <= 3) renderEntryList(sorted, parent, true, !grouped);
+          else {
+            const list = ctx.ui.h('div', 'un-cmp-need-group');
+            renderEntryList(sorted.slice(0, 3), list, true);
+            const showAll = ctx.ui.button((isZh ? '查看全部 ' : 'Show all ') + sorted.length, { size: 'sm', onClick: () => {
+              showAll.remove();
+              list.replaceChildren();
+              renderEntryList(sorted, list, true);
+            } });
+            heading.append(showAll);
+            parent.append(list);
+          }
+        } else {
+          parent.append(ctx.ui.placeholder(s.noResults), askCoo(submittedQuery));
+          if (compatibleOnly || officialOnly) parent.append(ctx.ui.button(isZh ? '放宽平台和认证筛选' : 'Clear platform and certification filters', { size: 'sm', onClick: () => {
+            officialOnly = false;
+            compatibleOnly = false;
+            compatCheck.setChecked(false);
+            renderAll();
+          } }));
+        }
         if (grouped) contentArea.append(parent);
       }
       return;
@@ -1591,10 +1885,16 @@ function mount(ctx: WebUiPanelContext): void {
   }
 
   function renderAll(): void {
-    officialFilter.hidden = activeTab === 'idea';
+    const library = activeTab === 'library';
+    root.classList.toggle('un-cmp-library', library);
+    compatCheck.el.hidden = library;
+    officialFilter.hidden = library || activeTab === 'idea';
     officialFilter.setAttribute('aria-pressed', String(officialOnly));
     rankingBar.hidden = activeTab !== 'rankings';
-    rankingActions.hidden = rankingBar.hidden;
+    rankingActions.hidden = rankingBar.hidden || !isDownloadBoard(activeRanking) || !!ctx.standalone;
+    examples.hidden = activeTab !== 'explore' || !!selectedAuthor || !!submittedQuery || activeCategory !== 'all';
+    shelfBar.hidden = activeTab !== 'library';
+    updateBadge();
     for (const { id, button } of rankingTabs) button.setAttribute('aria-pressed', String(id === activeRanking));
     renderCategoryBar();
     renderContentOnly();
@@ -1607,11 +1907,25 @@ function mount(ctx: WebUiPanelContext): void {
 
   let freshIndex = false;
   let marketComplete = false;
+  const adopt = (next: Catalog) => {
+    catalog = next;
+    pkgById = new Map(next.packages.map(pkg => [pkg.id, pkg]));
+    for (let i = compareIds.length - 1; i >= 0; i--) if (!pkgById.has(compareIds[i])) compareIds.splice(i, 1);
+    for (const id of ['hot', 'rising'] as const) {
+      delete rankingPreviews[id];
+      if (next.source !== 'host') {
+        const saved = prepareRankingIssue(next, id, Date.now(), {});
+        if (saved && (!issues[id] || saved.publishedAt > issues[id]!.publishedAt)) issues[id] = saved;
+      }
+    }
+    updateBadge();
+  };
   const loadInitial = async () => {
     if (refreshing || signal.aborted) return;
+    if (books.loaded) void books.load();
     refreshing = true;
     refreshMarket.disabled = true;
-    marketStatus.textContent = isZh ? '正在读取 Coo 市场…' : 'Reading Coo marketplace…';
+    marketStatus.textContent = isZh ? '正在读取市场…' : 'Reading marketplace…';
     const readCategory = async (kind: 'world' | 'provider' | 'bot'): Promise<MarketResponse> => {
       const response = await fetch(`/api/extensions/search?kind=${kind}`, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]), cache: 'no-store',
@@ -1623,6 +1937,26 @@ function mount(ctx: WebUiPanelContext): void {
       return { ...data, hits: data.hits.map(hit => ({ ...hit, kind })) };
     };
     try {
+      if (ctx.standalone) {
+        const base = await bundled;
+        if (!base) throw new Error('snapshot');
+        if (ctx.standalone === 'file') {
+          if (signal.aborted) return;
+          adopt(base);
+          marketStatus.textContent = (isZh ? '本地预览 · ' : 'Local preview · ') + s.sectionPageSub(base.packages.length)
+            + ' · ' + new Date(base.generatedAt).toLocaleString(s.locale);
+          renderAll();
+          return;
+        }
+        const latest = await readOfficialCatalog(base, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+        if (signal.aborted) return;
+        adopt(latest);
+        freshIndex = true;
+        marketStatus.textContent = (isZh ? '官方目录 · ' : 'Official catalog · ') + s.sectionPageSub(latest.packages.length)
+          + ' · ' + new Date(latest.generatedAt).toLocaleString(s.locale);
+        if (activeTab !== 'idea' || !submittedIdea) renderAll();
+        return;
+      }
       const responses = await Promise.all((['world', 'provider', 'bot'] as const).map(async kind => {
         try { return await readCategory(kind); }
         catch {
@@ -1636,27 +1970,33 @@ function mount(ctx: WebUiPanelContext): void {
       const [host, extra] = await Promise.all([detected, bundled]);
       if (signal.aborted) return;
       hostPlatform = host;
-      if (!ctx.memo.get<string>('platform', '')) {
+      if (!platformChosen) {
         selectedPlatform = hostPlatform;
         platformSelect.value = selectedPlatform;
       }
       const now = new Date();
       retainRankingCounts(complete, catalog, now);
-      catalog = mergeLiveMarket(complete, extra, now);
-      pkgById = new Map(catalog.packages.map(pkg => [pkg.id, pkg]));
-      ctx.memo.set(savedMarketKey, catalog);
+      if (!complete[0]?.hits.length || complete.some(row => row.index?.error)) throw new Error('incomplete market');
+      const latest = mergeLiveMarket(complete, extra, now);
+      adopt(latest);
+      ctx.memo.set(savedMarketKey, latest);
       marketComplete = true;
       freshIndex = complete.every(row => row.index && !row.index.error && !row.index.stale);
       const timestamp = now.toLocaleTimeString(s.locale);
       marketStatus.textContent = isZh
-        ? `市场获取于 ${timestamp} · 共 ${catalog.universe} 个扩展${freshIndex ? '' : ' · 官方索引可能落后'}`
-        : `Market fetched at ${timestamp} · ${catalog.universe} extensions${freshIndex ? '' : ' · Official index may lag'}`;
+        ? `市场获取于 ${timestamp} · 共 ${latest.universe} 个扩展${freshIndex ? '' : ' · 官方索引可能落后'}`
+        : `Market fetched at ${timestamp} · ${latest.universe} extensions${freshIndex ? '' : ' · Official index may lag'}`;
       // Keep evidence, expanded branches and drafts from the submitted scan visible
       // until the user explicitly runs another scan.
       if (activeTab !== 'idea' || !submittedIdea || !contentArea.querySelector('.un-cmp-verdict')) renderAll();
     } catch {
       if (signal.aborted) return;
       marketComplete = false;
+      if (!catalog) {
+        const fallback = await bundled;
+        if (signal.aborted) return;
+        if (fallback) { adopt(fallback); renderAll(); }
+      }
       marketStatus.textContent = catalog
         ? (isZh ? `市场未取齐 · 沿用 ${new Date(catalog.generatedAt).toLocaleString(s.locale)} 的完整目录` : `Market refresh incomplete · using the complete catalog from ${new Date(catalog.generatedAt).toLocaleString(s.locale)}`)
         : (isZh ? '市场目录暂未取齐，请点「刷新市场」重试。' : 'Market catalog incomplete. Select Refresh market to retry.');
@@ -1672,44 +2012,45 @@ function mount(ctx: WebUiPanelContext): void {
 
   async function refreshRankings(manual?: RankingId) {
     const source = catalog;
-    if (!source || !marketComplete || signal.aborted || refreshing || refreshingIssues.size) return;
+    if (ctx.standalone || !source || !marketComplete || signal.aborted || refreshing || refreshingIssues.size) return;
     const now = Date.now();
     const indexComplete = freshIndex;
-    const due = manual ? [manual] : (['hot', 'rising'] as const).filter(id => now - (attempts[id] ?? 0) >= RANKING_INTERVAL_MS
+    const due = manual ? [manual] : (['hot', 'rising'] as const).filter(id => now - (attempts[id] ?? 0) >=
+      (issues[id] && issues[id]!.publishedAt >= (attempts[id] ?? 0) ? RANKING_INTERVAL_MS : RANKING_RETRY_MS)
       && (id === 'hot' || indexComplete || !issues.rising));
     let fallback: Promise<RegistryRanking | null> | undefined;
     if (!due.length) return;
     refreshRanking.disabled = true;
     await Promise.all(due.map(async id => {
       attempts[id] = now;
-      ctx.memo.set(`ranking-attempts-v1:${s.lang}`, attempts);
+      ctx.memo.set(`ranking-attempts-v2:${s.lang}`, attempts);
       refreshingIssues.add(id);
       if (activeTab === 'rankings') renderContentOnly();
       try {
         const window: DownloadWindow = id === 'hot' ? 'month' : 'week';
         const sameDay = source.generatedAt.slice(0, 10) === new Date(now).toISOString().slice(0, 10);
         const missing = source.packages.filter(pkg => (id === 'hot' || isRisingCandidate(pkg, source))
-          && (manual || !sameDay || (id === 'hot' ? pkg.score.downloads : pkg.score.adjusted) === null)).map(pkg => pkg.id);
+          && (manual || !sameDay || (id === 'hot' ? pkg.score.downloads : pkg.score.weekly) === null)).map(pkg => pkg.id);
         const counts: Record<string, number> = Object.create(null);
         for (let i = 0; i < missing.length && !signal.aborted; i += 1000) {
           const result = await ctx.invoke<RankingDownloadResult>('ranking-downloads', [missing.slice(i, i + 1000), window, Boolean(manual)]).catch(() => null);
           if (result?.counts) Object.assign(counts, result.counts);
           if (result?.rateLimited) break;
         }
-        if (signal.aborted || new Date().toISOString().slice(0, 10) !== new Date(now).toISOString().slice(0, 10)) return;
+        if (signal.aborted || source !== catalog || new Date().toISOString().slice(0, 10) !== new Date(now).toISOString().slice(0, 10)) return;
         const canPublish = id === 'hot' || indexComplete;
-        let issue = canPublish ? prepareRankingIssue(source, id, now, counts) : null;
+        let issue = canPublish ? prepareRankingIssue(source, id, now, counts, undefined, !!manual) : null;
         if (!issue) {
           fallback ??= ctx.invoke<RegistryRanking>('registry-ranking').catch(() => null);
           const alternate = await fallback;
           if (signal.aborted) return;
-          if (new Date().toISOString().slice(0, 10) !== new Date(now).toISOString().slice(0, 10)) return;
-          if (canPublish) issue = prepareRankingIssue(source, id, now, counts, alternate?.[window]);
+          if (source !== catalog || new Date().toISOString().slice(0, 10) !== new Date(now).toISOString().slice(0, 10)) return;
+          if (canPublish) issue = prepareRankingIssue(source, id, now, counts, alternate?.[window], !!manual);
           if (!issue) rankingPreviews[id] = prepareRankingPreview(source, id, now, counts, alternate?.[window]);
         }
         if (issue) {
           issues[id] = issue;
-          ctx.memo.set(`ranking-issues-v1:${s.lang}`, issues);
+          ctx.memo.set(`ranking-issues-v2:${s.lang}`, issues);
         }
       } finally {
         refreshingIssues.delete(id);
@@ -1720,7 +2061,7 @@ function mount(ctx: WebUiPanelContext): void {
   }
 
   const marketTimer = doc.defaultView?.setInterval(() => {
-    if (doc.visibilityState === 'visible') void loadInitial();
+    if (ctx.standalone !== 'file' && doc.visibilityState === 'visible') void loadInitial();
   }, 30 * 60_000);
   const rankingTimer = doc.defaultView?.setInterval(() => {
     if (doc.visibilityState === 'visible') void refreshRankings();
@@ -1729,14 +2070,29 @@ function mount(ctx: WebUiPanelContext): void {
     doc.defaultView?.clearInterval(marketTimer);
     doc.defaultView?.clearInterval(rankingTimer);
   }, { once: true });
+  void books.load();
   if (catalog) renderAll();
+  void detected.then(platform => {
+    if (signal.aborted || platformChosen || selectedPlatform === platform) return;
+    selectedPlatform = hostPlatform = platform;
+    platformSelect.value = platform;
+    if (catalog) renderAll();
+  });
+  // Allow immediate local searches while the host fetches all categories.
+  void bundled.then(base => {
+    if (!base || catalog || signal.aborted) return;
+    adopt(base);
+    marketStatus.textContent = (isZh ? '正在刷新 · 内置目录 ' : 'Refreshing · bundled catalog ') +
+      new Date(base.generatedAt).toLocaleString(s.locale);
+    renderAll();
+  });
   void loadInitial().then(() => refreshRankings());
 }
 
 const bundle: WebUiClientBundle = {
   panels: {
     compass: {
-      mount,
+      mount: mountCompass,
     },
   },
 };

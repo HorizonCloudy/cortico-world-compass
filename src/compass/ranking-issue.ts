@@ -1,52 +1,54 @@
-import { isRisingCandidate } from './rankings.ts';
-import type { Catalog } from './types.ts';
+import { validCount } from './live-market.ts';
+import { isRisingCandidate, type RankingId } from './rankings.ts';
+import type { Catalog, Package } from './types.ts';
 import type { DownloadCounts } from '../world/ranking-downloads.ts';
 
 export const RANKING_INTERVAL_MS = 6 * 60 * 60_000;
+export const RANKING_RETRY_MS = 5 * 60_000;
+export type RankingIssue = { catalog: Catalog; publishedAt: number; source: 'downloads' | 'registry' | 'catalog' };
 
-export type RankingIssue = { catalog: Catalog; publishedAt: number; source: 'downloads' | 'registry' };
-
-export function prepareRankingPreview(
-  catalog: Catalog, board: 'hot' | 'rising', now: number,
-  primary: DownloadCounts = {}, alternative?: DownloadCounts,
-): RankingIssue {
-  const month = board === 'hot';
-  const candidates = catalog.packages.filter(pkg => month || isRisingCandidate(pkg, catalog));
-  const sameDay = catalog.generatedAt.slice(0, 10) === new Date(now).toISOString().slice(0, 10);
-  const metric = (pkg: Catalog['packages'][number]) =>
-    (sameDay ? (month ? pkg.score.downloads : pkg.score.adjusted) : null)
-    ?? (Object.hasOwn(primary, pkg.id) ? primary[pkg.id]! : null);
-  const useRegistry = alternative && candidates.filter(pkg => Object.hasOwn(alternative, pkg.id)).length
-    > candidates.filter(pkg => metric(pkg) !== null).length;
-  const packages = candidates.map(pkg => {
-    const count = useRegistry ? (Object.hasOwn(alternative, pkg.id) ? alternative[pkg.id]! : null) : metric(pkg);
-    return { ...pkg, score: { ...pkg.score, ...(month ? { downloads: count } : { adjusted: count }) } };
-  });
-  return { catalog: { ...catalog, packages }, publishedAt: now, source: useRegistry ? 'registry' : 'downloads' };
+function observed(counts: DownloadCounts | undefined, id: string) {
+  return counts && Object.hasOwn(counts, id) && validCount(counts[id]) ? counts[id] : null;
 }
 
-export function prepareRankingIssue(
-  catalog: Catalog, board: 'hot' | 'rising', now: number,
-  primary: DownloadCounts, alternative?: DownloadCounts,
-): RankingIssue | null {
-  const candidates = catalog.packages.filter(pkg => board === 'hot' || isRisingCandidate(pkg, catalog));
+function assemble(catalog: Catalog, board: RankingId, now: number,
+  primary: DownloadCounts, alternative: DownloadCounts | undefined, preview: boolean, force = false) {
   const month = board === 'hot';
-  const sameDay = catalog.generatedAt.slice(0, 10) === new Date(now).toISOString().slice(0, 10);
-  const metric = (pkg: Catalog['packages'][number]) =>
-    (Object.hasOwn(primary, pkg.id) ? primary[pkg.id] : null)
-    ?? (sameDay ? (month ? pkg.score.downloads : pkg.score.adjusted) : null);
-  if (!catalog.packages.length) return null;
-  const primaryComplete = candidates.every(pkg => metric(pkg) !== null);
-  const registryComplete = alternative && candidates.every(pkg => Object.hasOwn(alternative, pkg.id));
-  if (!primaryComplete && !registryComplete) return null;
-  const utcDay = Math.floor(now / 86_400_000) * 86_400_000;
   const date = (time: number) => new Date(time).toISOString().slice(0, 10);
-  const window = primaryComplete && month
-    ? { start: date(utcDay - 30 * 86_400_000), end: date(utcDay - 86_400_000) } : null;
-  const packages = candidates.map(pkg => {
-    const count = primaryComplete ? metric(pkg) : alternative![pkg.id]!;
-    return { ...pkg, tools: null, events: null,
-      score: { ...pkg.score, ...(month ? { downloads: count } : { adjusted: count }), window } };
-  });
-  return { catalog: { ...catalog, packages }, publishedAt: now, source: primaryComplete ? 'downloads' : 'registry' };
+  const snapshot = catalog.source === 'snapshot' || catalog.source === 'official';
+  const sameDay = catalog.generatedAt.slice(0, 10) === date(now);
+  const rows = catalog.packages.filter(pkg => month || isRisingCandidate(pkg, catalog));
+  const metric = (pkg: Package) => {
+    const count = month ? pkg.score.downloads : pkg.score.weekly;
+    return (snapshot || sameDay) && validCount(count) ? count : null;
+  };
+  // The official catalog has no UTC bounds. Never combine it with a point or rolling feed.
+  const feeds = [
+    { source: 'downloads' as const, get: (pkg: Package) => observed(primary, pkg.id) ?? (!snapshot && !force ? metric(pkg) : null) },
+    ...(snapshot && !force ? [{ source: 'catalog' as const, get: metric }] : []),
+    { source: 'registry' as const, get: (pkg: Package) => observed(alternative, pkg.id) },
+  ];
+  const best = feeds.map(feed => ({ ...feed, coverage: rows.filter(pkg => feed.get(pkg) !== null).length }))
+    .sort((a, b) => b.coverage - a.coverage)[0];
+  const window = best.source === 'downloads' ? {
+    start: date(now - (month ? 30 : 7) * 86_400_000), end: date(now - 86_400_000),
+  } : null;
+  const packages = rows.map(pkg => ({
+    ...pkg, ...(!preview ? { tools: null, events: null } : {}),
+    score: { ...pkg.score, ...(month ? { downloads: best.get(pkg) } : { weekly: best.get(pkg) }), window },
+  }));
+  const issue: RankingIssue = { catalog: { ...catalog, packages }, source: best.source,
+    publishedAt: best.source === 'catalog' ? Date.parse(catalog.generatedAt) : now };
+  return { issue, complete: catalog.packages.length > 0 && best.coverage === rows.length };
+}
+
+export function prepareRankingPreview(catalog: Catalog, board: RankingId, now: number,
+  primary: DownloadCounts = {}, alternative?: DownloadCounts): RankingIssue {
+  return assemble(catalog, board, now, primary, alternative, true).issue;
+}
+
+export function prepareRankingIssue(catalog: Catalog, board: RankingId, now: number,
+  primary: DownloadCounts, alternative?: DownloadCounts, force = false): RankingIssue | null {
+  const { issue, complete } = assemble(catalog, board, now, primary, alternative, false, force);
+  return complete ? issue : null;
 }

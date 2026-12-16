@@ -1,4 +1,4 @@
-import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
+import type { CompassContext } from './context.ts';
 export {
   CATEGORY_META,
   CATEGORY_ORDER,
@@ -44,7 +44,7 @@ export function syncHostAccentContrast(doc: Document, target: HTMLElement): void
   );
 }
 
-export function observeHostTheme(doc: Document, targets: () => readonly HTMLElement[], ctx: WebUiPanelContext): void {
+export function observeHostTheme(doc: Document, targets: () => readonly HTMLElement[], ctx: CompassContext): void {
   const apply = () => {
     for (const el of targets()) syncHostAccentContrast(doc, el);
   };

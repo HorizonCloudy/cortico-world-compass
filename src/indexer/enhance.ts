@@ -4,10 +4,10 @@ import { satisfies, valid, validRange } from 'semver';
 import { topics } from '../compass/topics.ts';
 import type { Package } from '../compass/types.ts';
 import { market } from './fetch.ts';
-import { packagePath, type Comments, type Detail, type Downloads, type Index, type Listed, type LocalText, type Registry } from './sources.ts';
+import { packagePath, type Comments, type Detail, type Index, type Listed, type LocalText, type Registry } from './sources.ts';
 
 const day = 86_400_000;
-const rounded = (n: number) => Math.round(n * 100) / 100;
+const countOrNull = (n?: number) => n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : null;
 const localized = (x?: LocalText) => typeof x === 'string' ? x : x?.zh ?? x?.en ?? '';
 const longest = (x?: LocalText) => typeof x === 'string' ? x.length : Math.max(0, ...Object.values(x ?? {}).map(v => typeof v === 'string' ? v.length : 0));
 const recent = (date: string, now: number, days: number) => {
@@ -16,7 +16,7 @@ const recent = (date: string, now: number, days: number) => {
 };
 
 export function enhance(id: string, item: Listed, index: Index, sticky: string[], detail: Detail | null,
-  registry: Registry | null, downloads: Downloads | undefined, now: number, feedback?: Comments | null): Package {
+  registry: Registry | null, now: number, feedback?: Comments | null): Package {
   const override = index.overrides?.[id];
   const version = registry?.versions?.[item.version];
   const describe = detail?.version === item.version ? detail.describe : undefined;
@@ -51,7 +51,7 @@ export function enhance(id: string, item: Listed, index: Index, sticky: string[]
     (['envPrompt', 'prefix'].includes(prompt.role ?? '') ? longest(prompt.text ?? prompt.content) : 0) +
     longest(prompt.envPrompt) + longest(prompt.prefix), 0) : longest(prompts?.envPrompt) + longest(prompts?.prefix);
   const count = tools?.length ?? item.summary?.tools ?? null;
-  const context = { chars, tools: count, label: chars === null || count === null ? '上下文未核实'
+  const context = { chars, tools: count, toolTokens: item.summary?.toolTokens, envPromptTokens: item.summary?.envPromptTokens, label: chars === null || count === null ? '上下文未核实'
     : chars <= 300 && count <= 3 ? '上下文极轻' : chars <= 1500 && count <= 10 ? '适中'
     : chars > 0 ? '较重（含常驻提示词）' : '较重（工具较多）' };
   const setupRules: [string, RegExp][] = [
@@ -66,39 +66,17 @@ export function enhance(id: string, item: Listed, index: Index, sticky: string[]
   });
   const releases = registry?.time ? Object.entries(registry.time).filter(([key]) => valid(key)) : null;
   const first = item.created ?? registry?.time?.created;
-  const stable = releases?.filter(([key]) => Number(key.split('.')[0]) >= 1 && !key.split('+')[0].includes('-'))
-    .map(([, date]) => date).sort()[0];
-  const fresh = [[first, '首次发布'], [stable, '首个 1.0.0 以上正式版']].flatMap(([date, reason]) =>
-    date && recent(date, now, 14) ? [{ date, reason: reason! }] : []);
-  const releaseCount = releases?.filter(([, date]) => recent(date, Date.parse((downloads?.end ?? new Date(now).toISOString().slice(0, 10)) + 'T23:59:59Z'), 30)).length ?? null;
-  const publishedDay = first && Number.isFinite(Date.parse(first)) ? new Date(Date.parse(first)).toISOString().slice(0, 10) : null;
-  const downloadStatus = !downloads ? 'missing' : publishedDay && publishedDay > downloads.end ? 'before-release'
-    : publishedDay && publishedDay > downloads.start ? 'partial' : 'observed';
-  const monthly = downloadStatus === 'before-release' ? null : downloads?.downloads ?? null;
-  const window = downloads ? { start: downloads.start, end: downloads.end } : null;
-  const adjusted = monthly === null ? null : monthly / Math.sqrt(Math.max(1, releaseCount ?? 1));
-  const heat = monthly === null ? null : rounded(Math.min(40, 8 * Math.log10(1 + monthly)));
+  const fresh = first && recent(first, now, index.newDays ?? 14) ? [{ date: first, reason: '首次发布' }] : [];
+  const releaseCount = releases?.filter(([, date]) => recent(date, now, 30)).length ?? null;
+  // The official catalog provides counts but no UTC range. Never invent a date or a weekly count.
+  const monthly = countOrNull(item.downloads?.month);
+  const weekly = countOrNull(item.downloads?.week);
   const repository = (item.links?.repository ?? registry?.repository?.url ?? '').replace(/^git\+/, '').toLowerCase();
   const official = !!item.maintainers?.some(author => index.official.maintainers.includes(author))
     && index.official.githubOwners.some(owner => repository.startsWith('https://github.com/' + owner.toLowerCase() + '/'));
   const certified = index.certified?.includes(id) ?? false;
   const up = item.discussion?.up ?? 0;
   const down = item.discussion?.down ?? 0;
-  const trust = up + down ? rounded(30 * (up + 2) / (up + down + 4)) : null;
-  const capability = (tools?.length ?? 0) + (describe?.events?.length ?? 0) > 0
-    || (item.summary?.tools ?? 0) > 0;
-  const compatibilityDisclosure = os.length > 0 || /(?:实测|验证|兼容|支持|tested|supported).{0,25}(?:macOS|Windows|Linux)|(?:macOS|Windows|Linux).{0,20}(?:实测|验证|supported)/i.test(declaredText);
-  const limitation = /(?:限制|仅支持|尚不支持|暂不支持|未实测|only supports|does not support|limitations?)/i.test(declaredText);
-  const healthItems = {
-    '公开自描述或市场摘要': describe || item.summary ? 6 : 0,
-    '公开工具或事件清单': capability ? 6 : 0,
-    '接入条件有公开说明': setup.length ? 5 : 0,
-    '平台范围有公开说明': compatibilityDisclosure ? 5 : 0,
-    '功能限制有公开说明': limitation ? 4 : 0,
-    '版本更新日志': item.changelog?.versions.length ? 2 : 0,
-    '图标或截图': item.icon || item.screenshots?.length ? 2 : 0,
-  };
-  const health = Object.values(healthItems).reduce((sum, value) => sum + value, 0);
   const signals: Package['signals'] = [];
   const deprecated = version?.deprecated ?? item.deprecated;
   if (deprecated) signals.push({ label: '已弃用', evidence: typeof deprecated === 'string' ? deprecated : '市场目录标记 deprecated', penalty: 8 });
@@ -129,7 +107,6 @@ export function enhance(id: string, item: Listed, index: Index, sticky: string[]
         evidence: '同一公开讨论中，近 30 天 ' + current + ' 位非维护者命中报错关键词，前 30 天 ' + prior + ' 位 · ' + feedback.discussion, penalty: 4 });
     }
   }
-  const penalty = Math.min(12, signals.reduce((sum, value) => sum + value.penalty, 0));
   const archive = registryArchive(version?.dist?.tarball);
   return {
     id, name, description, descriptionLanguage, version: item.version, kind: item.kind, section, group,
@@ -142,9 +119,8 @@ export function enhance(id: string, item: Listed, index: Index, sticky: string[]
       comments: item.discussion?.comments, screenshots: item.screenshots?.map(path => market + '/' + path),
       repository: item.links?.repository,
     }, events: describe ? (describe.events ?? []).map(event => event.type) : null, fresh, signals,
-    score: { total: heat === null || trust === null || downloadStatus !== 'observed' ? null : rounded(Math.max(0, heat + trust + health - penalty)), heat, trust, health, penalty,
-      downloadStatus, window, downloads: monthly, releases: releaseCount, adjusted: adjusted === null ? null : rounded(adjusted),
-      official, certified, up, down, healthItems },
+    score: { downloadStatus: monthly === null ? 'missing' : 'observed', window: null,
+      downloads: monthly, releases: releaseCount, weekly, official, certified, up, down },
     sources: { market: market + '/' + packagePath(id), npm: 'https://www.npmjs.com/package/' + id, archive,
       discussion: item.discussion?.url, changelog: item.changelog?.url, icon: item.icon ? market + '/' + item.icon : undefined },
   };

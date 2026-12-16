@@ -1,4 +1,4 @@
-import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
+import type { CompassContext } from './context.ts';
 import { qqPurposeGroups } from '../compass/evidence.ts';
 import { checkIdea } from '../compass/search.ts';
 import type { Catalog, Platform } from '../compass/types.ts';
@@ -6,7 +6,7 @@ import type { PanelStrings } from './i18n.ts';
 
 type IdeaCandidate = ReturnType<typeof checkIdea>['candidates'][number];
 
-export function renderIdeaResults(ctx: WebUiPanelContext, s: PanelStrings, root: HTMLElement, catalog: Catalog,
+export function renderIdeaResults(ctx: CompassContext, s: PanelStrings, root: HTMLElement, catalog: Catalog,
   query: string, platform: Platform, actions: {
     renderCard(candidate: IdeaCandidate): HTMLElement;
     cardClass: string;

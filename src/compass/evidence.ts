@@ -8,35 +8,47 @@ export function withoutSupportContacts(text: string): string {
 }
 
 type Rule = [string, RegExp];
-const discoveryRules: Rule[] = [
+// The existing capability audit pairs a user's request with the declaration required
+// to claim support. This is separate from catalog indexing and name resolution.
+const discoveryRules: [string, RegExp, RegExp?][] = [
+  ['微信群聊', /(?<!企业)微信(?:私聊和|单聊和|私聊与|私聊、)?群聊|接入微信群|wechat (?:group|group chat)s?/i, /(?<!企业)微信.{0,4}群|群聊.{0,5}(?<!企业)微信|wechat groups?/i],
+  ['微信聊天接入', /(?<!企业)微信(?:私聊|群聊|(?:里|上)[^。、]{0,12}(?:聊天|私聊|收发)|.{0,8}接到桌宠)|(?:wechat|clawbridge|clawbot)_send\b|wechat.{0,32}read chats/i, /(?<!企业)微信|wechat|weixin/i],
+  ['一起听歌', /music_(?:listen|now|watch)|一起听歌|同步听歌|听歌搭子|陪你听歌/i, /听(?:个|首|一首|一下|点)?歌|一起听|陪听|听搭子|陪我听|同步听/i],
+  ['音乐点播', /说歌名就(?:搜|直接放歌)|查歌、点歌|点歌队列|music_queue|netease_play/i, /点歌|播歌|放歌|放音乐|播放音乐/i],
   ['待办记录', /\b(?:qqd_add|todo_(?:add|create))\b|记录待办|待办(?:清单|记录)|classify QQ group messages.{0,60}(?:into todo|to todo)/i],
   ['导出到飞书', /(?:导出|写入|同步|发送).{0,10}(?:飞书|lark)|\b(?:lark|feishu)_(?:export|sync)\b/i],
-  ['跑团与桌游', /跑团|桌游|掷骰|\b(?:dnd|roll_dice)\b/i],
+  ['跑团与桌游', /跑团|桌游|掷骰|\b(?:dnd|roll_dice)\b/i, /跑(?:个|一场)?团|掷骰|桌游/i],
   ['游戏陪伴与助手', /游戏陪伴|游戏助手|游戏陪玩|陪(?:你|我)玩游戏|game assistant/i],
   ['记忆管理', /记忆管理|记忆检索|memory_(?:search|save|read)/i],
-  ['天气查询', /天气预报|查询天气|实时天气|weather_(?:forecast|now)/i],
-  ['塔罗占卜', /塔罗占卜|韦特塔罗|tarot_draw/i],
+  ['天气查询', /天气预报|查询天气|实时天气|weather_(?:forecast|now)/i, /天气|带伞|气温|会下雨|下雨吗|天气预报|\bweather\b/i],
+  ['塔罗占卜', /塔罗占卜|韦特塔罗|tarot_draw/i, /塔罗|\btarot\b|(?:每日|每天|今天).{0,8}抽.{0,4}(?:一张)?牌/i],
   ['文档与表格', /文档处理|办公文档|电子表格|(?:excel|office)_(?:read|write)/i],
   ['上下文管理', /上下文压缩|上下文优化|context_(?:compact|compress)/i],
   ['运行诊断', /运行诊断|诊断工具|运行状态检查|\bdiagnostic/i],
-  ['语音合成', /语音合成|文字转语音|text.to.speech|\btts\b/i],
-  ['图像生成', /图像生成|生成(?:一张)?(?:图片|图像)|文生图|\b(?:image_generate|draw_image|imggen_draw)\b|text.to.image/i],
-  ['视频陪看', /陪看|陪(?:我|你|着)?看片|陪(?:我|你|着)?看(?:B\s*站)?视频|共同观影|bvp_watch_now/i],
-  ['网页搜索', /\b(?:web_search|browser_search|ego_search|search_web)\b|网页搜索|联网搜索|搜索引擎|web search/i],
-  ['浏览网页', /\b(?:browser_(?:open|navigate|fetch|read)|ego_(?:open|navigate|read)|web_(?:open|fetch))\b|打开网页|网页浏览|读取网页|浏览任意网页|浏览网页/i],
-  ['QQ 群消息整理', /群消息整理|群消息摘要|classify QQ group messages|\bqqd_(?:add|list)\b/i],
-  ['QQ 聊天历史', /\bqq_history\b|聊天历史|查找(?:旧|历史)消息|\b(?:qq\w*|onebot)_(?:read|grep)_history\b/i],
-  ['QQ 合并转发', /合并转发|\bqq\w*_forward_by_id\b|\bqq_forward_by_id\b/i],
-  ['QQ 群聊接入', /(?:接入|连接|接任意|通过)\s*(?:QQ\s*群|QQ\s*官方机器人|OneBot\s*v?11)|连接\s*(?:NapCat|SnowLuma)|QQ\s*群(?:聊)?[^。\n]{0,20}(?:收发|接收|发送)消息|QQ group and private chats through|\b(?:qqbot|qqofficial)_send_message\b|\bonebot_call\b/i],
-  ['语音转写', /语音转写|语音识别|(?:语音|音频|录音)(?:转换为|转换成|转成|转为|变成|转)(?:文字|文本)|把(?:群)?语音变成文字|speech[ -]to[ -]text|(?:audio|voice|speech)[_a-z]*_transcribe|transcribe[_ ](?:qq|audio)/i],
-  ['日程管理', /记录(?:待办|日程)|管理日程|日程(?:管理|与便签)|待办事项|calendar_(?:create|add)|todo_(?:add|create)|日历(?:提醒|同步)/i],
-  ['日程提醒', /日程提醒|定时提醒|周期提醒|循环提醒|重复提醒|课表导入|导入课表|timetable_import|reminder_(?:add|create)/i],
+  ['语音合成', /语音合成|文字转语音|text.to.speech|\btts\b/i, /语音合成|(?:把)?文字.{0,5}(?:念|读)出来|文字转语音|\btts\b/i],
+  ['图像生成', /图像生成|生成(?:一张)?(?:图片|图像)|文生图|\b(?:image_generate|draw_image|imggen_draw)\b|text.to.image/i, /(?:画|生成|做)(?:一)?(?:张|幅|个)?(?:图|图片)|生图|绘图|图像生成/i],
+  ['视频陪看', /陪看|陪(?:我|你|着)?看片|陪(?:我|你|着)?看(?:B\s*站)?视频|共同观影|bvp_watch_now/i, /陪看|陪(?:我|你|着)?看/i],
+  ['网页搜索', /\b(?:web_search|browser_search|ego_search|search_web)\b|网页搜索|联网搜索|搜索引擎|web search/i, /网页搜索|搜网页|上网查|联网搜索|搜索网页|web search/i],
+  ['浏览网页', /\b(?:browser_(?:open|navigate|fetch|read)|ego_(?:open|navigate|read)|web_(?:open|fetch))\b|打开网页|网页浏览|读取网页|浏览任意网页|浏览网页/i, /浏览器|浏览网页|打开网页|\bbrowser\b/i],
+  ['QQ 群消息整理', /群消息整理|群消息摘要|classify QQ group messages|\bqqd_(?:add|list)\b/i, /\bqq\b.*(?:整理|分类|摘要|总结).{0,5}(?:群)?消息|\bqq\b.*(?:群)?消息.{0,5}(?:整理|分类|摘要|总结)/i],
+  ['QQ 聊天历史', /\bqq_history\b|聊天历史|查找(?:旧|历史)消息|\b(?:qq\w*|onebot)_(?:read|grep)_history\b/i, /\bqq\b.*(?:聊天历史|历史消息|旧消息|旧信息|聊天记录)/i],
+  ['QQ 合并转发', /合并转发|\bqq\w*_forward_by_id\b|\bqq_forward_by_id\b/i, /\bqq\b.*(?:转发消息|合并转发)/i],
+  ['QQ 群聊接入', /(?:接入|连接|接任意|通过)\s*(?:QQ\s*群|QQ\s*官方机器人|OneBot\s*v?11)|连接\s*(?:NapCat|SnowLuma)|QQ\s*群(?:聊)?[^。\n]{0,20}(?:收发|接收|发送)消息|QQ group and private chats through|\b(?:qqbot|qqofficial)_send_message\b|\bonebot_call\b/i, /\bqq\b|onebot|napcat/i],
+  ['语音转写', /语音转写|语音识别|(?:语音|音频|录音)(?:转换为|转换成|转成|转为|变成|转)(?:文字|文本)|把(?:群)?语音变成文字|speech[ -]to[ -]text|(?:audio|voice|speech)[_a-z]*_transcribe|transcribe[_ ](?:qq|audio)/i, /识别语音|语音[\s-]*(?:转写|识别)|(?:语音条?|音频|录音).{0,16}(?:转|变成|变为|变)[\s]*(?:成|为)?[\s]*(?:文字|文本)|(?:语音条?|录音|音频).{0,10}(?:出|生成|加)(?:个)?字幕|听写|speech[ -]to[ -]text|\basr\b/i],
+  ['日程管理', /记录(?:待办|日程)|管理日程|日程(?:管理|与便签)|待办事项|calendar_(?:create|add)|todo_(?:add|create)|日历(?:提醒|同步)/i, /管理日程|记录日程|日程管理|待办事项/i],
+  ['日程提醒', /日程提醒|定时提醒|周期提醒|循环提醒|重复提醒|课表导入|导入课表|timetable_import|reminder_(?:add|create)/i, /日程提醒|定时提醒|周期提醒|重复提醒|闹钟|提醒我/i],
 ];
+export function requestedEvidence(query: string) {
+  return discoveryRules.flatMap(([label, , request]) => request?.test(query) ? [label] : []);
+}
+
 export function discoveryEvidence(item: Pick<Package, 'description' | 'tools'>) {
   const description = withoutSupportContacts(item.description);
   const tools = item.tools ?? [];
   return discoveryRules.flatMap(([label, pattern]) => {
-    const tool = label === 'QQ 群聊接入'
+    const tool = label === '微信聊天接入'
+      ? tools.find(tool => /^(?:wechat|clawbridge|clawbot)_send$/.test(tool.name))
+      : label === 'QQ 群聊接入'
       ? tools.find(tool => /^(?:onebot_call|snowluma_call|(?:qqbot|qqofficial)_send_message)$/.test(tool.name))
         ?? tools.find(tool => /^(?:qq_send|qqbot_send)$/.test(tool.name)
           && tools.some(other => /^(?:qq_inbox|qq_access|qqbot_group)$/.test(other.name)))

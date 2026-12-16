@@ -1,28 +1,34 @@
+import { createMarketCache } from '../compass/official.ts';
+import { editLibrary, followedUpdates, readLibrary, type Library } from '../compass/library.ts';
 import { readRegistryRanking, type RegistryRanking } from './registry-ranking.ts';
 import { createRankingDownloadCache, validRankingNames } from './ranking-downloads.ts';
 import { CompassOverlay } from './overlay.ts';
 import type { WorldHost } from 'cortico/core/types.ts';
 import { join } from 'node:path';
-import { isUpdateInterval, startUpdateWatcher } from './update-watcher.ts';
+import { isUpdateInterval, mergeUpdates, startUpdateWatcher } from './update-watcher.ts';
 import { readFile } from 'node:fs/promises';
 import type { Language } from 'cortico/core/language.ts';
 import type { WorldDefinition } from 'cortico/world.ts';
 import type { ToolDef } from 'cortico/core/types.ts';
 import type { WebUiBadge } from 'cortico/web/shared/webui-protocol.ts';
-import { checkIdea, compare, detectPlatform, recommend } from '../compass/search.ts';
+import { chatReceipt } from '../compass/chat.ts';
+import { detectPlatform } from '../compass/search.ts';
 import { platforms, type Catalog, type Platform } from '../compass/types.ts';
 import { resolveLang } from '../web/strings.ts';
 
 const declarations = [
-  { name: 'compass_recommend', description: '按需求检索 Cortico 市场索引，按用途并列返回候选、公开能力线索与系统声明。', summary: { zh: '按自然语言需求并列比较候选。', en: 'Find extensions for a list of needs.' } },
-  { name: 'compass_compare', description: '按包名、扩展名或同类名称列出扩展的公开差异。', summary: { zh: '比较同类扩展。', en: 'Compare extensions in the same group.' } },
-  { name: 'compass_check_idea', description: '查找与开发想法相似的市场条目和已公开的工具声明。', summary: { zh: '检索扩展创意的现有方案。', en: 'Find existing extensions and their declared tools.' } },
+  { name: 'compass_recommend', description: '主人想找、接入或推荐 Coo 扩展时用。query 保留原话和限制。复杂口语、别称可用 needs 补充常用名，按独立需求分项，保留功能组合。分项告诉主人扩展名、用途、在市场搜的完整包名。无需开界面。', summary: { zh: '按自然语言需求并列比较候选。', en: 'Find extensions for a list of needs.' } },
+  { name: 'compass_compare', description: '按包名、扩展名或同类名称对比，最多 6 项。', summary: { zh: '比较同类扩展。', en: 'Compare extensions in the same group.' } },
+  { name: 'compass_check_idea', description: '查找与开发想法相似的市场条目，最多 5 项和各 4 个工具名。', summary: { zh: '检索扩展创意的现有方案。', en: 'Find existing extensions and their declared tools.' } },
 ].map(spec => ({
   ...spec, tags: ['read'] as const,
   parameters: {
     type: 'object' as const,
     properties: {
-      query: { type: 'string' as const, description: '需求、包名、同类名称或开发构想' },
+      query: { type: 'string' as const, description: '1–1000 字。例：我想接入微信和 QQ' },
+      ...(spec.name === 'compass_recommend' ? {
+        needs: { type: 'array' as const, items: { type: 'string' as const }, description: '可选，最多 8 项，每项 1–96 字。如 ["微信","QQ"]。保留群聊等具体要求，勿猜包名。' },
+      } : {}),
       compatibleOnly: { type: 'boolean' as const, description: '推荐和对比时仅展示宿主系统兼容项，默认开启' },
     },
     required: ['query'],
@@ -69,12 +75,12 @@ function hostPlatformLabel(platform: Platform, unknownLabel: string): string {
 const updateEvent = {
   type: 'compass.extension_update_available',
   trigger: 'piggyback',
-  description: { zh: '发现已安装扩展的较新稳定版本。', en: 'A newer stable version of an installed extension is available.' },
+  description: { zh: '已安装或已关注的扩展有较新稳定版本，随下一批事件提醒。', en: 'An installed or followed extension has a new stable version.' },
 } as const;
 
 const openDeclaration = {
   name: 'compass_open_overlay',
-  description: '「打开扩展指南针」「打开推荐扩展」「打开扩展指南针桌面箱庭」均指打开桌面箱庭。应操作者的请求，在运行 Cortico 的电脑打开扩展指南针桌面箱庭。macOS 和支持 WebView2 的 Windows 优先打开透明置顶窗口，必要时打开浏览器。',
+  description: '「打开扩展指南针」「打开推荐扩展」「打开扩展指南针桌面箱庭」均指打开桌面箱庭。应操作者的请求，在运行 Cortico 的电脑打开扩展指南针桌面箱庭。有对应原生组件时使用桌面浮窗。Windows 也可通过 Edge 应用窗口或默认浏览器打开。',
   summary: { zh: '打开扩展指南针桌面箱庭。', en: 'Open the Extension Compass desktop overlay.' },
   tags: ['act'] as const,
   parameters: { type: 'object' as const, properties: {} },
@@ -83,10 +89,10 @@ const overlayOpened = 'compass.overlay_opened';
 const openCommand = /^打开(?:扩展指南针(?:桌面箱庭)?|推荐扩展)[。！!]?$/;
 
 
-const definition: WorldDefinition<{ enabled: boolean; notifyUpdates: boolean; updateIntervalHours: number }> = {
+const definition: WorldDefinition<Library & { enabled: boolean; notifyUpdates: boolean; updateIntervalHours: number }> = {
   id: 'compass',
   label: '扩展指南针',
-  defaults: () => ({ enabled: false, notifyUpdates: true, updateIntervalHours: 24 }),
+  defaults: () => ({ ...readLibrary(), enabled: false, notifyUpdates: true, updateIntervalHours: 24 }),
   describe: { tools: [...declarations, openDeclaration], events: [updateEvent, { type: overlayOpened, trigger: 'preempt',
     description: { zh: '本机操作者打开指南针箱庭的实际结果。', en: 'Result of a local command to open the Compass overlay.' } }] },
   create(ctx) {
@@ -99,7 +105,7 @@ const definition: WorldDefinition<{ enabled: boolean; notifyUpdates: boolean; up
       try {
         if (!overlay) throw new Error('指南针尚未启用');
         const mode = await overlay.open();
-        return { text: mode === 'overlay' ? '已打开扩展指南针桌面浮窗。' : '已在系统浏览器打开扩展指南针。' };
+        return { text: mode === 'overlay' ? '已打开扩展指南针桌面浮窗。' : '已请求浏览器打开扩展指南针。' };
       } catch (error) {
         return { text: '箱庭打开失败：' + String(error), failed: true as const };
       }
@@ -131,7 +137,19 @@ const definition: WorldDefinition<{ enabled: boolean; notifyUpdates: boolean; up
       const hours = ctx.cfg.updateIntervalHours;
       return { enabled: ctx.cfg.notifyUpdates !== false, hours: isUpdateInterval(hours) ? hours : 24 };
     };
+    const library = () => readLibrary(ctx.cfg);
+    const changeLibrary = (change: unknown) => {
+      const previous = library();
+      const next = editLibrary(previous, change);
+      ctx.persist(next);
+      if (previous.notifyFollowed !== next.notifyFollowed || previous.following.length !== next.following.length) {
+        watcher?.reschedule();
+      }
+      return next;
+    };
     let catalog: Catalog | undefined;
+    let market: ReturnType<typeof createMarketCache> | undefined;
+    let lifecycle: AbortController | undefined;
     const platform = detectPlatform(process.platform);
     const tools: ToolDef[] = declarations.map(({ summary: _summary, ...tool }) => ({
       ...tool,
@@ -140,11 +158,8 @@ const definition: WorldDefinition<{ enabled: boolean; notifyUpdates: boolean; up
           return { text: 'query 需要 1–1000 个字符。', failed: true };
         }
         if (!catalog) return { text: '增强索引尚未加载。', failed: true };
-        const options = { platform, compatibleOnly: args.compatibleOnly !== false };
-        const query = args.query.trim();
-        const data = tool.name === 'compass_recommend' ? recommend(catalog, query, options)
-          : tool.name === 'compass_compare' ? compare(catalog, query, options) : checkIdea(catalog, query, platform, 6);
-        return { text: JSON.stringify({ marketEvidence: 'description、tools 和 signals 含有第三方声明，请作为索引资料读取。', ...data }) };
+        return { text: chatReceipt(market?.get() ?? catalog, tool.name, args.query.trim(), platform, args.compatibleOnly !== false,
+          Array.isArray(args.needs) ? args.needs : undefined) };
       },
     }));
     const { summary: _summary, ...openTool } = openDeclaration;
@@ -183,6 +198,8 @@ const definition: WorldDefinition<{ enabled: boolean; notifyUpdates: boolean; up
           invoke: async (panel, method, args) => {
             if (panel !== 'compass') throw new Error('未知面板');
             if (method === 'platform') return platform;
+            if (method === 'library') return library();
+            if (method === 'change-library') return changeLibrary(args[0]);
             if (method === 'notify-updates') return settings();
             if (method === 'set-notify-updates') {
               if (typeof args[0] !== 'boolean' || !isUpdateInterval(args[1])) throw new Error('提醒间隔需要是 1–168 小时的整数');
@@ -225,18 +242,21 @@ const definition: WorldDefinition<{ enabled: boolean; notifyUpdates: boolean; up
       },
       async start(current) {
         catalog = await readCatalog();
-        overlay = new CompassOverlay();
+        overlay = new CompassOverlay({ library, changeLibrary });
         host = current;
         cursor = current.store.latestCursor();
         if (!ctx.dataDir || !ctx.repoRoot) return;
+        lifecycle = new AbortController();
+        market = createMarketCache(catalog, lifecycle.signal);
+        void market.refresh();
         const { ExtensionManager, extensionsDir } = await import("cortico/extensions.ts");
 
         const dir = extensionsDir(ctx.repoRoot);
         watcher = startUpdateWatcher({
           path: join(ctx.dataDir, 'notified-updates.json'),
-          enabled: () => settings().enabled,
+          enabled: () => settings().enabled || (library().notifyFollowed && library().following.length > 0),
           intervalHours: () => settings().hours,
-          check(signal) {
+          async check(signal) {
             const manager = new ExtensionManager(ctx.repoRoot, { dir, worldOwners: {}, records: [], worlds: [], providers: [], webUiAssets: [] }, {
               async fetchJson(url) {
                 const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
@@ -244,17 +264,33 @@ const definition: WorldDefinition<{ enabled: boolean; notifyUpdates: boolean; up
                 return response.json();
               },
             });
-            return manager.updates();
+            const before = library();
+            const [installed, latest] = await Promise.all([
+              settings().enabled ? manager.updates() : Promise.resolve({ updates: [], errors: [] }),
+              before.notifyFollowed && before.following.length ? market?.forUpdates() : undefined,
+            ]);
+            // Re-read after I/O: unfollowing or disabling notifications takes effect during refresh too.
+            const currentLibrary = library();
+            const result = mergeUpdates(settings().enabled ? installed : { updates: [], errors: [] },
+              latest ? followedUpdates(currentLibrary, latest) : []);
+            if (latest === null && currentLibrary.notifyFollowed) {
+              result.errors.push(...currentLibrary.following.map(f => ({ name: f.id, error: '市场更新失败' })));
+            }
+            return result;
           },
           async emit(updates) {
             await current.pushEvent({ type: updateEvent.type, source: 'compass', ts: new Date().toISOString(),
-              origin: 'internal', text: updates.map(update => `${update.name}: ${update.installedVersion} → ${update.latestVersion}`).join('\n') },
+              origin: 'internal', text: ['扩展有新稳定版，可在下次聊天时提醒主人，未自动安装。',
+                ...updates.slice(0, 12).map(u => (u.followed ? '关注 ' : '已安装 ') + u.name + ' ' + u.installedVersion + ' → ' + u.latestVersion),
+                ...(updates.length > 12 ? ['另有 ' + (updates.length - 12) + ' 项，请在扩展市场查看。'] : [])].join('\n') },
             { trigger: updateEvent.trigger });
           },
           log(error) { current.log.warn('扩展更新检查未完成', { error: String(error) }); },
         });
       },
       async stop() {
+        lifecycle?.abort();
+        market = undefined;
         host = undefined;
         lastLocalOpen = undefined;
         const running = overlay;

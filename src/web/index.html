@@ -1,64 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#ffffff">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
   <title>扩展指南针 · Cortico</title>
-  <link rel="stylesheet" href="./style.css"><script type="module" src="./client.js"></script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./client.js"></script>
 </head>
 <body>
-  <header class="top"><div class="wrap bar">
-    <div class="bar-left">
-      <a class="brand" href="./"><span aria-hidden="true">✦</span> <span id="brand-name">扩展指南针</span><small id="brand-sub">Cortico 扩展市场</small></a>
-      <nav class="primary-tabs" id="primary-tabs" aria-label="主导航">
-        <button type="button" class="primary-tab" id="tab-home" data-tab="home" aria-current="page">首页</button>
-        <button type="button" class="primary-tab" id="tab-rankings" data-tab="rankings">榜单</button>
-      </nav>
-    </div>
-    <div class="controls">
-      <select id="lang" aria-label="界面语言"></select>
-      <label class="ctl"><span id="platform-label">我的系统</span> <select id="platform" aria-label="我的系统"></select></label>
-      <label class="toggle"><input id="compatible" type="checkbox" checked> <span id="compatible-label">隐藏已知不兼容</span></label>
-    </div>
-  </div></header>
-  <main class="wrap">
-    <div class="back-top-anchor"><button id="back-top" type="button" aria-label="回到顶部" hidden>↑</button></div>
-    <nav id="page-bar" class="page-bar" aria-label="当前位置" hidden></nav>
-    <section class="task" id="hero" aria-label="找扩展">
-      <h1 id="hero-title">找 Coo 扩展</h1>
-      <p class="task-sub" id="hero-sub">输入关键词（如「提醒」「一起听歌」「连 QQ 群」），或点下方的场景浏览扩展。</p>
-    </section>
-    <div id="search-sentinel"></div>
-    <div id="search-dock" class="search-dock">
-      <button id="search-toggle" type="button" aria-label="展开搜索"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></button>
-      <form id="query-form"><label class="sr" id="query-label" for="query">搜索扩展</label>
-        <div class="search-input"><input id="query" maxlength="1000"><button id="clear-query" type="button" aria-label="清空搜索" hidden>×</button></div>
-        <button class="submit" id="submit">搜索</button>
-      </form>
-      <div id="guide-picker" class="guide-picker"></div>
-    </div>
-    <section id="page-header" class="page-header" hidden></section>
-    <div id="guide-purposes" class="guide-purposes-slot" hidden></div>
-    <section id="rankings" class="rankings-view" hidden aria-live="polite"></section>
-    <section id="results" aria-live="polite"></section>
-    <div class="browse-head" id="browse-head">
-      <p id="status" role="status">正在读取市场快照…</p>
-      <div class="browse-tools">
-        <label class="ctl"><span id="order-label">排列</span> <select id="order"><option value="daily">每天轮换</option><option value="downloads">近月下载多的在前</option><option value="score">市场分高的在前</option><option value="name">按名字</option></select></label>
-        <label class="ctl"><span id="page-size-label">每页显示</span> <select id="page-size" aria-label="每页显示"><option value="10">10</option><option value="20">20</option><option value="30" selected>30</option><option value="50">50</option></select></label>
-        <span id="layout-switch-home"></span>
-        <span id="order-note"></span>
-      </div>
-    </div>
-    <nav class="shelf-nav" id="nav" aria-label="快速跳到分区"></nav>
-    <div id="shelves"></div>
-  </main>
-  <footer class="wrap"><a id="footer-index" href="https://github.com/Pal-AI-Lab/cortico-extensions">Cortico 官方市场索引</a><span id="footer-npm">下载统计来自 npm</span></footer>
-  <dialog id="extension-detail" aria-labelledby="extension-title">
-    <div class="detail-shell">
-      <header class="detail-header"><h2 id="extension-title"></h2><div class="detail-actions" id="extension-actions"></div><button type="button" id="extension-close" autofocus>关闭 · Esc</button></header>
-      <div id="extension-body" class="detail-layout"></div>
-    </div>
-  </dialog>
+  <header></header>
+  <main><noscript>请启用 JavaScript 查看扩展指南针。</noscript></main>
+  <footer></footer>
 </body>
 </html>

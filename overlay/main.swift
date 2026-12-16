@@ -52,7 +52,10 @@ final class Overlay: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let next = action.request.url else { decisionHandler(.cancel); return }
-        if action.shouldPerformDownload && next.absoluteString.hasPrefix("blob:" + url.absoluteString) {
+        // The launch URL carries a session fragment. Blob URLs contain only the origin and UUID.
+        if action.shouldPerformDownload,
+           let origin = URL(string: "/", relativeTo: url)?.absoluteURL,
+           next.absoluteString.hasPrefix("blob:" + origin.absoluteString) {
             decisionHandler(.download)
             return
         }

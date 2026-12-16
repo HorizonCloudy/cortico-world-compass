@@ -26,7 +26,8 @@ function latestWindow(items: Package[]): { start: string; end: string } | null {
 
 export function isRisingCandidate(item: Package, catalog: Pick<Catalog, 'generatedAt' | 'officialNewDays'>): boolean {
   const now = Date.parse(catalog.generatedAt);
-  return item.fresh.some(({ date }) => {
+  return item.fresh.some(({ date, reason }) => {
+    if (/首个.*正式版/.test(reason)) return false;
     const age = now - Date.parse(date);
     return age >= 0 && age <= (catalog.officialNewDays ?? 14) * 86_400_000;
   });
@@ -41,7 +42,7 @@ export function buildRanking(catalog: Catalog, id: RankingId, options: RankingOp
 
   if (id === 'hot') {
     const sorted = eligible
-      .filter(item => (item.score.downloads ?? 0) > 0)
+      .filter(item => Number.isSafeInteger(item.score.downloads) && (item.score.downloads ?? 0) > 0)
       .sort((a, b) => (b.score.downloads ?? 0) - (a.score.downloads ?? 0) || a.id.localeCompare(b.id))
       .slice(0, limit);
     return {
@@ -60,15 +61,15 @@ export function buildRanking(catalog: Catalog, id: RankingId, options: RankingOp
     };
   }
 
-  const risingMetric = (item: Package) => item.score.adjusted ?? 0;
+  const risingMetric = (item: Package) => item.score.weekly ?? 0;
   const sorted = eligible
-    .filter(item => isRisingCandidate(item, catalog) && risingMetric(item) > 0)
+    .filter(item => isRisingCandidate(item, catalog) && Number.isSafeInteger(risingMetric(item)) && risingMetric(item) > 0)
     .sort((a, b) => risingMetric(b) - risingMetric(a) || a.id.localeCompare(b.id))
     .slice(0, limit);
 
   return {
     id,
-    window,
+    window: window ? { start: new Date(Date.parse(window.end) - 6 * 86_400_000).toISOString().slice(0, 10), end: window.end } : null,
     officialNewDays,
     entries: sorted.map((item, index) => {
       const latestFresh = item.fresh
@@ -90,7 +91,7 @@ export function useRegistryRanking(
   id: RankingId,
   registry: Readonly<Record<string, number>>,
 ): boolean {
-  const observed = candidates.filter(pkg => (id === 'hot' ? pkg.score.downloads : pkg.score.adjusted) !== null).length;
+  const observed = candidates.filter(pkg => (id === 'hot' ? pkg.score.downloads : pkg.score.weekly) !== null).length;
   return candidates.filter(pkg => Object.hasOwn(registry, pkg.id)).length > observed;
 }
 
@@ -100,7 +101,7 @@ export function withRegistryCounts(candidates: readonly Package[], id: RankingId
     const count = Object.hasOwn(registry, pkg.id) ? registry[pkg.id]! : null;
     return { ...pkg, score: {
       ...pkg.score,
-      ...(id === 'hot' ? { downloads: count } : { adjusted: count }),
+      ...(id === 'hot' ? { downloads: count } : { weekly: count }),
       window: null,
     } };
   });

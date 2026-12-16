@@ -1,4 +1,5 @@
-import type { Disposable, WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
+import type { CompassContext } from './context.ts';
+import type { Disposable } from 'cortico/web/shared/client-panel.ts';
 import { discoveryEvidence } from '../compass/evidence.ts';
 import { isInstallableKind } from '../compass/install.ts';
 import { purposeFacts, sharedPurpose } from '../compass/purposes.ts';
@@ -56,7 +57,7 @@ function createRelativeBarSvg(doc: Document, value: number, max: number): SVGSVG
 }
 
 export function openCompareDrawer(
-  ctx: WebUiPanelContext,
+  ctx: CompassContext,
   services: CompassServices,
   packages: readonly Package[],
   callbacks: CompareCallbacks,
@@ -133,7 +134,7 @@ export function openCompareDrawer(
     colCard.append(top);
 
     const acts = ctx.ui.h('div', 'un-cmp-matrix-acts');
-    if (isInstallableKind(pkg.kind)) {
+    if (services.canInstall && isInstallableKind(pkg.kind)) {
       const done = services.isInstalled(pkg.id, pkg.version);
       const instBtn = ctx.ui.button(done ? s.installedLabel : s.installToCoo, {
         variant: 'primary',

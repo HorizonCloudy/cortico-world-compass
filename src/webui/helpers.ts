@@ -1,7 +1,7 @@
+import type { CompassContext } from './context.ts';
 import type { ExtensionPackageDetail } from 'cortico/web/server.ts';
 import { npmArchiveFor } from '../compass/live-market.ts';
 import type { discoveryEvidence } from '../compass/evidence.ts';
-import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
 import {
   checkInstallTarget,
   installCheckedTarget,
@@ -34,6 +34,7 @@ export type Entry = ReturnType<typeof receipt>
     metricMain?: string;
     metricSub?: string;
     freshNote?: string;
+    curatorNote?: string;
   };
 
 export function authorOf(item: Pick<Package, 'metadata'>): string {
@@ -89,7 +90,7 @@ export function isValidNpmArchive(archive: string | undefined): URL | null {
 }
 
 export function externalLink(
-  ctx: WebUiPanelContext,
+  ctx: CompassContext,
   label: string,
   href: string,
   opts?: { cls?: string; icon?: IconId; title?: string },
@@ -109,6 +110,7 @@ export function externalLink(
 }
 
 export interface CompassServices {
+  canInstall: boolean;
   getCatalog(): Catalog | null;
   getPlatform(): Platform;
   getStrings(): PanelStrings;
@@ -122,7 +124,7 @@ export interface CompassServices {
 }
 
 export function createCompassServices(
-  ctx: WebUiPanelContext,
+  ctx: CompassContext,
   getCatalog: () => Catalog | null,
   getPlatform: () => Platform,
   getStrings: () => PanelStrings,
@@ -141,6 +143,7 @@ export function createCompassServices(
   });
 
   return {
+    canInstall: !ctx.standalone,
     getCatalog,
     getPlatform,
     getStrings,
@@ -151,6 +154,10 @@ export function createCompassServices(
     isInstalled: (id, version) => installedKeys.has(`${id}@${version}`),
 
     async loadReleases(id, signal) {
+      if (ctx.standalone) {
+        const history = await ctx.invoke<import('../compass/types.ts').ReleaseCatalog>('snapshot', ['release-history.json']);
+        return history.packages[id] ?? [];
+      }
       const response = await fetch(`/api/extensions/package?${new URLSearchParams({ name: id })}`, {
         signal, cache: 'no-store', headers: { 'x-cortico-language': ctx.language },
       });
@@ -166,6 +173,10 @@ export function createCompassServices(
     },
 
     async loadDiscussions(id, signal) {
+      if (ctx.standalone) {
+        const feed = await ctx.invoke<import('../compass/types.ts').DiscussionCatalog>('snapshot', ['discussions.json']);
+        return feed.packages[id]?.comments ?? [];
+      }
       const response = await fetch(`/api/extensions/comments?${new URLSearchParams({ name: id })}`, { signal, cache: 'no-store' });
       if (!response.ok) throw new Error(`comments ${response.status}`);
       const data = await response.json() as { comments: Array<{ id: string; author: string; body: string; createdAt: string; replies?: DiscussionComment[] }> };
@@ -173,6 +184,7 @@ export function createCompassServices(
     },
 
     async installPackage(item, version, trigger) {
+      if (ctx.standalone) return false;
       const s = getStrings();
       const catalog = getCatalog();
       const pkg = catalog?.packages.find((entry) => entry.id === item.id);

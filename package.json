@@ -1,7 +1,7 @@
 {
   "name": "cortico-world-compass",
-  "version": "0.1.25",
-  "description": "按场景浏览、推荐、对比及查重 Cortico 市场扩展",
+  "version": "0.1.26",
+  "description": "用自然语言找 Cortico 扩展，浏览演示、收藏关注、对比与查重",
   "type": "module",
   "main": "./src/world/index.ts",
   "engines": {
@@ -21,6 +21,9 @@
     "ASSETS_LICENSE.md",
     "CHANGELOG.md",
     "data/enhanced-catalog.json",
+    "data/author-picks.json",
+    "data/showcase.json",
+    "src/indexer/sources.ts",
     "describe.json",
     "data/release-history.json",
     "data/discussions.json",
@@ -31,10 +34,9 @@
     "dist/style.css",
     "overlay/main.swift",
     "overlay/compass-overlay-macos",
-    "overlay/compass-overlay-win32.exe",
-    "overlay/WebView2Loader.dll",
-    "dist/webui-b1394ecbf363.js",
-    "dist/webui-9a5162df63be.css"
+    "overlay/windows",
+    "dist/webui-dc9edb410bac.js",
+    "dist/webui-c194392208d6.css"
   ],
   "cortico": {
     "kind": "world",
@@ -47,24 +49,29 @@
     "locales": {
       "zh": {
         "displayName": "扩展指南针",
-        "description": "按场景浏览、推荐、对比及查重 Cortico 市场扩展"
+        "description": "用自然语言找 Cortico 扩展，浏览演示、收藏关注、对比与查重"
       },
       "en": {
         "displayName": "Extension Compass",
-        "description": "Browse, recommend and compare Cortico marketplace extensions."
+        "description": "Find Cortico extensions in chat, preview demos, compare, save and follow updates."
       }
     },
-    "webUiClient": "dist/webui-b1394ecbf363.js",
-    "webUiStyle": "dist/webui-9a5162df63be.css"
+    "webUiClient": "dist/webui-dc9edb410bac.js",
+    "webUiStyle": "dist/webui-c194392208d6.css"
   },
   "scripts": {
     "build:webui": "node scripts/build-webui.mjs",
-    "build": "npm run build:webui",
+    "build": "npm run build:webui && node src/web/build.ts",
     "typecheck": "tsc --noEmit",
     "typecheck:web": "tsc -p tsconfig.web.json --noEmit",
     "test": "node --test tests/*.test.ts",
-    "verify": "npm run build:webui && npm run typecheck && npm run typecheck:web && npm test",
-    "prepack": "npm run verify"
+    "verify": "node scripts/picks.mjs check && node scripts/showcase.mjs check && npm run build && npm run typecheck && npm run typecheck:web && npm test",
+    "prepack": "npm run verify",
+    "picks": "node scripts/picks.mjs",
+    "showcase": "node scripts/showcase.mjs",
+    "preview": "node src/web/serve.ts",
+    "preview:file": "node src/web/build.ts --portable",
+    "index": "node src/indexer/build.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

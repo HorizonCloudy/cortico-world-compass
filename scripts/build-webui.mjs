@@ -5,7 +5,7 @@
  * dist/webui-<hash>.js 与 dist/webui-<hash>.css，原子回写 package.json 并清理旧哈希文件。
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const root = new URL('../', import.meta.url);
@@ -38,7 +38,8 @@ async function compileClient() {
 }
 
 const jsText = await compileClient();
-const cssText = existsSync(entryCss) ? normalizeLf(readFileSync(entryCss, 'utf8')) : '';
+const cssText = [entryCss, new URL('src/webui/showcase.css', root)]
+  .map(file => normalizeLf(readFileSync(file, 'utf8'))).join('\n');
 
 const jsName = `webui-${digest12(jsText)}.js`;
 const cssName = cssText ? `webui-${digest12(cssText)}.css` : null;

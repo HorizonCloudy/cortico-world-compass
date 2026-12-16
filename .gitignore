@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 .cache/
 dist/
 *.tgz
@@ -6,3 +6,4 @@ overlay/win32/bin/
 overlay/win32/obj/
 overlay/compass-overlay-win32.exe
 overlay/WebView2Loader.dll
+overlay/windows/

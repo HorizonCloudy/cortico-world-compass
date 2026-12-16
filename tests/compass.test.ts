@@ -145,7 +145,8 @@ test('hot and rising rankings stay sorted, transparent, and respect platform com
   const { buildRanking } = await import('../src/compass/rankings.ts');
   const hot = buildRanking(catalog, 'hot', options, 30);
   assert.ok(hot.entries.length > 0 && hot.entries.length <= 30);
-  assert.ok(hot.window?.start && hot.window?.end);
+  if (catalog.source === 'snapshot') assert.equal(hot.window, null, 'catalog does not specify UTC boundaries');
+  else assert.ok(hot.window?.start && hot.window?.end);
   for (let i = 0; i < hot.entries.length; i++) {
     assert.equal(hot.entries[i].rank, i + 1);
     assert.ok(hot.entries[i].compatibility.allowed);
@@ -191,4 +192,30 @@ test('i18n resolves zh / zh-Hant / en / ja with safe fallbacks and covers every 
       }
     }
   }
+});
+
+test('natural language queries split conjunctions and recall Chinese topics without spaces', async () => {
+  const { searchCatalog, shouldUseRecommend } = await import('../src/compass/search.ts');
+  assert.equal(shouldUseRecommend('qq'), false);
+  assert.equal(shouldUseRecommend('微信'), false);
+  assert.equal(shouldUseRecommend('cortico-world-qq'), false);
+  assert.equal(shouldUseRecommend('想接入微信'), true);
+  assert.equal(shouldUseRecommend('想接入qq和微信'), true);
+
+  const wechatDirect = searchCatalog(catalog, '微信', options);
+  const wechatNatural = searchCatalog(catalog, '想接入微信', options);
+  assert.ok(wechatDirect.length > 0);
+  assert.equal(wechatNatural.length, wechatDirect.length);
+
+  const bothSearch = searchCatalog(catalog, '想接入qq和微信', options);
+  assert.ok(bothSearch.some(item => /qq/i.test(item.id + item.name)));
+  assert.ok(bothSearch.some(item => wechatDirect.some(w => w.id === item.id)));
+
+  const bothRec = recommend(catalog, '想接入qq和微信', options);
+  assert.ok(bothRec.needs.some(need => need.need.includes('QQ') && need.candidateCount > 0));
+  assert.ok(bothRec.needs.some(need => need.need === '微信' && need.candidateCount > 0));
+
+  const mediaWeather = recommend(catalog, '我想要一个能听歌和查天气的', options);
+  assert.ok(mediaWeather.needs.some(need => need.need === '音乐点歌' && need.candidateCount > 0));
+  assert.ok(mediaWeather.needs.some(need => need.need === '天气' && need.candidateCount > 0));
 });

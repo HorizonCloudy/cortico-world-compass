@@ -36,7 +36,7 @@ export const guide: { id: string; title: string; section: Section; curatedSectio
       conditions: ['同步听歌', '音乐队列', '系统声明'], sections: ['media'] },
     { id: 'lyrics', name: '听歌时想看歌词', example: '看看现在唱到哪句，也能聊聊歌词。', pattern: /歌词|(?:^|_)lyrics\b/i,
       conditions: ['歌词', '同步听歌', '音乐队列'], sections: ['media'] },
-    { id: 'request-song', name: '说个歌名，它帮我放', example: '说出想听的歌，适合想少动鼠标的人。', pattern: /帮.{0,8}点歌|说歌名就搜|音乐队列|点歌队列|music_queue|netease_play/i,
+    { id: 'request-song', name: '说个歌名，它帮我放', example: '说出想听的歌，适合想少动鼠标的人。', pattern: /帮.{0,8}点歌|说歌名就(?:搜|直接放歌)|查歌、点歌|音乐队列|点歌队列|music_queue|netease_play/i,
       conditions: ['音乐队列', '系统声明', '接入要求'], sections: ['media'] },
     {
       id: 'read-aloud',

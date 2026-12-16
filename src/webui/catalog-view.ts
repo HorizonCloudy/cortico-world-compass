@@ -130,15 +130,16 @@ export function resolveOsCompat(
 }
 
 const OFFICIAL_TAG_SPEC: readonly { id: string; severity: OfficialTagSeverity; onCard: boolean }[] = [
-  { id: 'local', severity: 'ok', onCard: true },
+  // Show the most consequential conditions before convenience tags on compact cards.
+  { id: 'unsafe', severity: 'danger', onCard: true },
+  { id: 'unofficial-api', severity: 'warn', onCard: true },
+  { id: 'high-cost', severity: 'warn', onCard: true },
+  { id: 'sensitive-data', severity: 'warn', onCard: true },
+  { id: 'injection-risk', severity: 'warn', onCard: true },
   { id: 'requires-key', severity: 'neutral', onCard: true },
   { id: 'external-setup', severity: 'neutral', onCard: true },
   { id: 'requires-extension', severity: 'neutral', onCard: false },
-  { id: 'high-cost', severity: 'warn', onCard: true },
-  { id: 'sensitive-data', severity: 'warn', onCard: false },
-  { id: 'unofficial-api', severity: 'warn', onCard: false },
-  { id: 'unsafe', severity: 'danger', onCard: true },
-  { id: 'injection-risk', severity: 'warn', onCard: false },
+  { id: 'local', severity: 'ok', onCard: true },
   { id: 'experimental', severity: 'neutral', onCard: false },
 ];
 
@@ -151,7 +152,7 @@ export function extractOfficialTags(pkg: Pick<Package, 'tags'>): OfficialTagBadg
 /** Objective context footprint derived from declared chars + tool count (omits "unverified" filler). */
 export function summarizeContext(pkg: Pick<Package, 'context' | 'tags'>): ContextFootprint {
   const { chars, tools } = pkg.context;
-  if (chars === null && tools === null) {
+  if (chars === null || tools === null) {
     return { tier: pkg.tags.includes('high-cost') ? 'heavy' : null, chars: null, tools: null };
   }
   const c = chars ?? 0;

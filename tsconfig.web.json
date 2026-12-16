@@ -3,6 +3,6 @@
   "compilerOptions": {
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["src/webui/**/*.ts", "src/compass/**/*.ts", "src/web/strings.ts", "src/web/translate.ts"],
+  "include": ["src/webui/**/*.ts", "src/compass/**/*.ts", "src/web/**/*.ts", "scripts/showcase-editor.ts"],
   "exclude": ["node_modules", "dist"]
 }

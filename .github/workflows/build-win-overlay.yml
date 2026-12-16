@@ -1,57 +1,95 @@
-name: Build Windows Compass overlay
-
+name: Windows Compass checks
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
-
+  workflow_call:
+    inputs:
+      source_ref:
+        required: true
+        type: string
 permissions:
   contents: read
-
 jobs:
-  build:
-    runs-on: windows-latest
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      CI: 'true'
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@v4
         with:
-          dotnet-version: '8.0.x'
-      - uses: actions/setup-node@v6
+          ref: ${{ inputs.source_ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
-      - name: Build Windows x64 helper
+      - name: Verify extension on Windows
         shell: pwsh
         run: |
-          dotnet publish overlay/win32/CompassOverlay.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item publish/compass-overlay-win32.exe overlay/
-          if (Test-Path publish/WebView2Loader.dll) {
-            Copy-Item publish/WebView2Loader.dll overlay/
+          node -p "process.platform + ' ' + process.arch + ' ' + process.version"
+          npm ci --no-fund --no-audit
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run verify
+      - name: Build small x64 WebView2 helper
+        shell: pwsh
+        run: |
+          dotnet build overlay/win32/CompassOverlay.csproj -c Release -o "$env:RUNNER_TEMP/native"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem "$env:RUNNER_TEMP/native" -Recurse | Select-Object Name,Length
+          New-Item -ItemType Directory -Force -Path overlay/windows | Out-Null
+          $base = "$env:RUNNER_TEMP/native"
+          foreach ($name in @('compass-overlay-win32.exe','Microsoft.Web.WebView2.Wpf.dll','Microsoft.Web.WebView2.Core.dll')) {
+            Copy-Item "$base/$name" overlay/windows/
           }
-      - name: Build and verify npm installation package
+          Get-ChildItem "$base/*.exe.config" | Copy-Item -Destination overlay/windows/
+          $loader = Get-ChildItem "$base" -Recurse -Filter 'WebView2Loader.dll' | Where-Object { $_.FullName -match 'win-x64|x64' } | Select-Object -First 1
+          if ($null -eq $loader) { $loader = Get-Item "$base/WebView2Loader.dll" }
+          Copy-Item $loader.FullName overlay/windows/
+          Get-ChildItem overlay/windows | Get-FileHash -Algorithm SHA256 | ForEach-Object { Write-Host $_.Hash (Split-Path -Leaf $_.Path) }
+      - name: Check package, including a path with spaces and Chinese characters
         shell: pwsh
         run: |
-          npm ci
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run typecheck
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node overlay/win32/smoke.mjs overlay/compass-overlay-win32.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --input-type=module -e "import { execFileSync } from 'node:child_process'; import assert from 'node:assert/strict'; const [pkg] = JSON.parse(execFileSync('npm.cmd', ['pack', '--ignore-scripts', '--json', '--pack-destination', process.env.RUNNER_TEMP], { shell: true })); const paths = pkg.files.map(file => file.path); for (const path of ['overlay/compass-overlay-win32.exe','dist/client.js','dist/index.html','data/enhanced-catalog.json']) assert.ok(paths.includes(path), path);"
+          $pkg = npm pack --ignore-scripts --json --pack-destination "$env:RUNNER_TEMP" | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $pkg = @($pkg)[0]
+          if ($pkg.size -gt 10000000) { throw 'Unexpected package size' }
+          Write-Host $pkg.name $pkg.version $pkg.size
+          $dest = Join-Path $env:RUNNER_TEMP "指南针 安装测试"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          # Windows tar.exe can replace non-ASCII arguments with '?'.
+          python -X utf8 -m tarfile -e (Join-Path $env:RUNNER_TEMP $pkg.filename) $dest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $root = Join-Path $dest 'package'
+          foreach ($path in @('dist/client.js','dist/index.html','dist/style.css','data/enhanced-catalog.json','data/author-picks.json','data/showcase.json','overlay/windows/compass-overlay-win32.exe','overlay/windows/WebView2Loader.dll')) {
+            if (!(Test-Path (Join-Path $root $path))) { throw "Missing $path" }
+          }
+          "COMPASS_ROOT=$root" | Out-File -Append $env:GITHUB_ENV -Encoding utf8
+      - name: Real Edge interaction checks
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/pw" --no-fund --no-audit --ignore-scripts playwright-core@1.60.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PW_PATH = node -p "require('node:url').pathToFileURL(process.argv[1]).href" "$env:RUNNER_TEMP/pw/node_modules/playwright-core/index.mjs"
+          $env:SHOTS = "$env:RUNNER_TEMP/shots"
+          node scripts/windows-edge-smoke.mjs
+      - name: Run real WebView2 window from unpacked npm package
+        if: always() && env.COMPASS_ROOT != ''
+        shell: pwsh
+        run: |
+          Get-ChildItem "${env:ProgramFiles(x86)}/Microsoft/EdgeWebView/Application/" -ErrorAction SilentlyContinue | Select-Object Name
+          node overlay/win32/smoke.mjs
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: compass-overlay-win32
-          path: |
-            overlay/compass-overlay-win32.exe
-            overlay/WebView2Loader.dll
-          if-no-files-found: error
+          name: windows-browser-screens
+          path: ${{ runner.temp }}/shots
+          retention-days: 2
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
+        if: success()
         with:
-          name: compass-npm-package
-          path: ${{ runner.temp }}/cortico-world-compass-*.tgz
+          name: windows-x64-helper
+          path: overlay/windows/
+          retention-days: 3
           if-no-files-found: error

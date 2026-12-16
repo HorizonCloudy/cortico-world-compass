@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>作者推荐编辑器 · 扩展指南针</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f4f7f5;color:#1b302a;font:14px/1.55 system-ui,"PingFang SC",sans-serif;max-width:1240px;margin:auto;padding:28px clamp(14px,4vw,48px)}
+h1,h2,p{margin:0}h1{font-size:25px;letter-spacing:-.5px}h2{font-size:17px}
+header,nav,.line,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,.line{justify-content:space-between}
+small,.hint{font-size:13px;color:#536a60}.hint{margin-top:6px}
+main{display:grid;grid-template-columns:1fr 1.18fr;gap:18px;margin-top:16px;align-items:start}
+section{min-width:0;padding:18px;border:1px solid #dae5df;background:white;border-radius:16px}
+#items,#picks{max-height:63vh;overflow:auto;scrollbar-gutter:stable;margin-top:12px}
+article{border-top:1px solid #e0e9e4;padding:14px 1px;overflow-wrap:anywhere}
+article p{color:#466056;font-size:13px;margin-top:7px;white-space:pre-wrap}
+article .title{flex:1;min-width:90px}
+code{display:block;color:#526c63;font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
+button,input,textarea{font:inherit;border-radius:9px;border:1px solid #c9dad1;padding:7px 11px;color:inherit;background:white}
+button{cursor:pointer;color:#096348;font-size:13px;font-weight:550}
+button:hover{background:#eaf6ef}button:disabled{opacity:.5;cursor:default}
+#save{background:#08775d;color:white;border-color:#08775d}
+input,textarea{width:100%;outline-color:#08775d;margin-top:12px}
+textarea{min-height:78px;resize:vertical}
+.rank{font:600 14px ui-monospace,monospace;background:#e7f6ee;color:#08775d;border-radius:8px;padding:8px}
+#status{color:#295944;min-height:22px}
+#status.error{color:#ae3915}
+.empty{padding:44px 16px;text-align:center;color:#567165;background:#f6f9f7;border:1px dashed #c6d6cd;border-radius:12px}
+footer{margin-top:20px;display:grid;gap:6px}
+footer code{display:inline}
+@media(max-width:760px){main{grid-template-columns:1fr}#items{max-height:40vh}#picks{max-height:none}section{padding:14px}}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>作者推荐编辑器</h1><small>扩展指南针 · 本地草稿</small></div>
+  <nav><button id="load">导入已有榜单</button><input hidden id="file" type="file" accept=".json,application/json"><button id="save">导出榜单</button></nav>
+</header>
+<p class="hint">从目录中挑选扩展，写下推荐理由，再按想展示的顺序排列。推荐与下载排名相互独立。</p>
+<main>
+  <section><div class="line"><h2>选择扩展</h2><small id="found"></small></div>
+  <input id="query" type="search" aria-label="搜索扩展" placeholder="搜索名称、包名、作者或功能">
+  <div id="items"></div></section>
+  <section><div class="line"><h2>我的推荐</h2><small id="count"></small></div>
+  <div id="picks"></div></section>
+</main>
+<footer>
+  <p id="status" role="status"></p>
+  <small>导出后，将文件保存到主仓库的 <code>data/author-picks.json</code>。重新构建后生效。这个编辑页在本地运行，不会发布榜单。</small>
+  <small id="source"></small>
+</footer>
+<script type="application/json" id="model">__COMPASS_DATA__</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const data = JSON.parse($('model').textContent);
+const packages = new Map(data.packages.map(p => [p.id, p]));
+let draft = data.picks;
+let dirty = false;
+function node(tag, text, cls) {
+  const element = document.createElement(tag);
+  if (text) element.textContent = text;
+  if (cls) element.className = cls;
+  return element;
+}
+function button(label, fn, disabled = false) {
+  const el = node('button', label);
+  el.disabled = disabled;
+  el.onclick = fn;
+  return el;
+}
+function message(text, error = false) {
+  $('status').className = error ? 'error' : '';
+  $('status').textContent = text;
+}
+function edit() {
+  dirty = true;
+  message('有未导出的改动。');
+}
+function identity(pkg) {
+  const title = node('div', '', 'title');
+  title.append(node('strong', pkg.name), node('code', pkg.id));
+  return title;
+}
+function results() {
+  const words = $('query').value.normalize('NFKC').toLowerCase().trim().split(/\s+/);
+  const selected = new Set(draft.map(p => p.id));
+  const found = data.packages.filter(p => {
+    const haystack = [p.name, p.id, p.author, p.description].join(' ').normalize('NFKC').toLowerCase();
+    return words.every(word => haystack.includes(word));
+  });
+  $('found').textContent = found.length + ' 个可选扩展';
+  $('items').replaceChildren();
+  if (!found.length) $('items').append(node('p', '没有找到，可以试试完整包名。', 'empty'));
+  for (const p of found) {
+    const item = node('article');
+    const row = node('div', '', 'row');
+    const exists = selected.has(p.id);
+    row.append(identity(p), button(exists ? '已加入' : '加入', () => {
+      draft.push({id:p.id, reason:''}); edit(); render();
+      $('picks').querySelector('article:last-child textarea').focus();
+    }, exists));
+    item.append(row);
+    if (p.author) item.append(node('small', p.author));
+    item.append(node('p', p.description));
+    $('items').append(item);
+  }
+}
+function render() {
+  results();
+  $('picks').replaceChildren();
+  $('count').textContent = '共 ' + draft.length + ' 项';
+  if (!draft.length) $('picks').append(node('p', '还没有推荐。选好第一项后，在这里写下理由。', 'empty'));
+  draft.forEach((p,i) => {
+    const item = node('article');
+    const row = node('div', '', 'row');
+    const pkg = packages.get(p.id);
+    function move(by) {
+      draft.splice(i,1); draft.splice(i+by,0,p); edit(); render();
+      $('picks').children[i+by].scrollIntoView({block:'nearest'});
+    }
+    row.append(node('span',String(i+1).padStart(2,'0'),'rank'),identity(pkg || {name:'已下架或有替代，请移除',id:p.id}),
+      button('上移',()=>move(-1),i===0),button('下移',()=>move(1),i===draft.length-1),
+      button('移除',()=>{draft.splice(i,1);edit();render();}));
+    const text = node('textarea');
+    text.setAttribute('aria-label',p.id+' 的推荐理由');
+    text.placeholder = '为什么推荐它？适合什么场景？';
+    text.maxLength=160;
+    text.value=p.reason;
+    const count = node('small',p.reason.length+' / 160');
+    text.oninput=()=>{p.reason=text.value;count.textContent=text.value.length+' / 160';edit();};
+    item.append(row,text,count); $('picks').append(item);
+  });
+}
+$('query').oninput=()=>{results();$('items').scrollTop=0;};
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const file=e.target.files[0]; if (!file) return;
+  try {
+    if (file.size>1_000_000) throw Error();
+    const next=JSON.parse(await file.text());
+    const seen=new Set();
+    if (!Array.isArray(next)) throw Error();
+    for (const p of next) {
+      if (!p || typeof p.id!=='string' || seen.has(p.id) || typeof p.reason!=='string' || p.reason.length>160) throw Error();
+      seen.add(p.id);
+    }
+    if (dirty && !confirm('用导入的内容替换未导出的草稿？')) return;
+    draft=next.map(({id,reason})=>({id,reason})); dirty=false; render(); message('已导入 '+draft.length+' 条推荐。');
+  } catch {message('导入失败。请检查文件格式、重复包名和理由长度。原草稿已保留。',true);}
+  finally {e.target.value='';}
+};
+$('save').onclick=()=>{
+  const index=draft.findIndex(p=>!packages.has(p.id) || !p.reason.trim() || p.reason.length>160);
+  if(index!==-1) {
+    message('第 '+(index+1)+' 项需要补充推荐理由或移除无效条目。',true);
+    $('picks').children[index].querySelector('textarea').focus(); return;
+  }
+  const content=JSON.stringify(draft.map(p=>({id:p.id,reason:p.reason.trim()})),null,2)+'\n';
+  const link=node('a');link.download='author-picks.json';
+  link.href=URL.createObjectURL(new Blob([content],{type:'application/json'}));
+  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);dirty=false;
+  message('已请求下载 author-picks.json。请将文件放入仓库的 data 文件夹。');
+};
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=true;}});
+$('source').textContent='目录快照 '+new Date(data.generatedAt).toLocaleString('zh-CN')+' · 已过滤弃用和已被替代的扩展';
+render();
+</script>
+</body>
+</html>

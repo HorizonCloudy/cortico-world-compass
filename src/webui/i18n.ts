@@ -129,7 +129,7 @@ const EXTRA: Record<Lang, Omit<PanelStrings, keyof Strings>> = {
       memory: '记忆',
     },
 
-    osAllPlatforms: '全平台',
+    osAllPlatforms: '未限制平台',
     osOnlyPrefix: (names) => `仅 ${names}`,
     osExcludePrefix: (names) => `不含 ${names}`,
     osIncompatibleTag: '不兼容当前系统',
@@ -253,7 +253,7 @@ const EXTRA: Record<Lang, Omit<PanelStrings, keyof Strings>> = {
       memory: '記憶',
     },
 
-    osAllPlatforms: '全平台',
+    osAllPlatforms: '未限制平台',
     osOnlyPrefix: (names) => `僅 ${names}`,
     osExcludePrefix: (names) => `不含 ${names}`,
     osIncompatibleTag: '不相容目前系統',
@@ -377,7 +377,7 @@ const EXTRA: Record<Lang, Omit<PanelStrings, keyof Strings>> = {
       memory: 'Memory',
     },
 
-    osAllPlatforms: 'All Platforms',
+    osAllPlatforms: 'No OS restriction listed',
     osOnlyPrefix: (names) => `${names} only`,
     osExcludePrefix: (names) => `Excludes ${names}`,
     osIncompatibleTag: 'Incompatible',
@@ -501,7 +501,7 @@ const EXTRA: Record<Lang, Omit<PanelStrings, keyof Strings>> = {
       memory: '記憶',
     },
 
-    osAllPlatforms: '全 OS 対応',
+    osAllPlatforms: 'OS 制限の記載なし',
     osOnlyPrefix: (names) => `${names} 限定`,
     osExcludePrefix: (names) => `${names} 非対応`,
     osIncompatibleTag: '非対応 OS',
@@ -599,6 +599,12 @@ export function getPanelStrings(language: string | undefined): PanelStrings {
   return {
     ...base,
     ...EXTRA[lang],
+    searchPlaceholder: {
+      zh: '说说你想做什么，也可以搜扩展名、包名或作者',
+      'zh-Hant': '說說你想做什麼，也可以搜擴充名稱、套件名稱或作者',
+      en: 'Describe a task or enter an extension, package ID or author…',
+      ja: 'やりたいことや拡張名・パッケージ名・作者で検索…',
+    }[lang],
   };
 }
 

@@ -1,4 +1,8 @@
-import type { Disposable, WebUiKvRow, WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
+import { exhibits, type Showcase } from '../compass/showcase.ts';
+import { showcaseCopy } from './showcase-copy.ts';
+import { openPhotos, pictureSrc, videoAction } from './showcase-media.ts';
+import type { CompassContext } from './context.ts';
+import type { Disposable, WebUiKvRow } from 'cortico/web/shared/client-panel.ts';
 import { isInstallableKind } from '../compass/install.ts';
 import { receipt } from '../compass/search.ts';
 import type { DiscussionComment, Package, Release } from '../compass/types.ts';
@@ -29,10 +33,12 @@ export interface DrawerCallbacks {
   onToggleCompare(pkgId: string): boolean;
   isInCompare(pkgId: string): boolean;
   onInstalledChange(): void;
+  libraryControls(item: Entry): HTMLElement;
+  showcase?: Showcase;
 }
 
 export function openExtensionDrawer(
-  ctx: WebUiPanelContext,
+  ctx: CompassContext,
   services: CompassServices,
   item: Entry,
   callbacks: DrawerCallbacks,
@@ -115,7 +121,7 @@ export function openExtensionDrawer(
       repBtn.title = replacementPkg.name;
       actionRow.append(repBtn);
     }
-  } else if (isInstallableKind(rawPkg?.kind)) {
+  } else if (services.canInstall && isInstallableKind(rawPkg?.kind)) {
     const alreadyInstalled = services.isInstalled(item.id, item.version);
     const installBtn = ctx.ui.button(alreadyInstalled ? s.installedLabel : s.installToCoo, {
       variant: 'primary',
@@ -132,6 +138,8 @@ export function openExtensionDrawer(
     if (alreadyInstalled) installBtn.disabled = true;
     actionRow.append(installBtn);
   }
+
+  actionRow.append(callbacks.libraryControls(item));
 
   // Compare toggle inside drawer
   if (rawPkg) {
@@ -208,6 +216,12 @@ export function openExtensionDrawer(
     !osCompat.allowed ? 'danger' : osCompat.restricted ? 'warn' : 'ok',
   );
   wrap.append(factGrid);
+  const { toolTokens, envPromptTokens } = rawPkg?.context ?? {};
+  if (toolTokens != null && envPromptTokens != null) {
+    wrap.append(ctx.ui.h('p', 'un-cmp-muted', isZh
+      ? '官方估算 · 工具定义 ' + toolTokens + ' + 环境提示词 ' + envPromptTokens + ' ≈ ' + (toolTokens + envPromptTokens) + ' tokens。实际用量由宿主和模型决定。'
+      : 'Estimated · Tools ' + toolTokens + ' + environment prompt ' + envPromptTokens + ' ≈ ' + (toolTokens + envPromptTokens) + ' tokens. Actual use varies.'));
+  }
 
   // Author & Community one-line bar
   const subInfo = ctx.ui.h('div', 'un-cmp-drawer-subinfo');
@@ -284,22 +298,32 @@ export function openExtensionDrawer(
     wrap.append(descBox);
   }
 
-  // --- 6. Screenshots Gallery (Host Lightbox) ---
-  const screenshots = item.metadata?.screenshots?.filter(isSafeHttpsUrl) ?? [];
+  // --- 6. Use the same reviewed media and source policy as Discover. ---
+  const exhibit = rawPkg ? exhibits([rawPkg], callbacks.showcase)[0] : undefined;
+  const media = showcaseCopy(s.lang);
+  if (exhibit?.submission) {
+    const { headline, summary, video } = exhibit.submission;
+    wrap.append(ctx.ui.section(media.creator, headline), ctx.ui.h('p', 'un-cmp-desc-body', summary));
+    if (video) wrap.append(videoAction(ctx, media, item.name, video));
+  }
+  const screenshots = exhibit?.images ?? [];
   if (screenshots.length > 0) {
     wrap.append(ctx.ui.section(s.screenshotsHeading, s.zoomScreenshotTip));
     const gallery = ctx.ui.h('div', 'un-cmp-gallery');
-    for (const src of screenshots) {
+    for (const [index, original] of screenshots.entries()) {
+      const src = pictureSrc(ctx, original);
+      if (!src) continue;
       const btn = ctx.ui.h('button', 'un-cmp-shot-btn');
       btn.type = 'button';
       btn.title = s.zoomScreenshotTip;
       btn.setAttribute('aria-label', s.screenshotAlt(item.name));
       const img = ctx.ui.h('img', 'un-cmp-shot-img');
       img.src = src;
+      img.referrerPolicy = 'no-referrer';
       img.alt = s.screenshotAlt(item.name);
       img.loading = 'lazy';
       img.addEventListener('error', () => btn.remove(), { once: true, signal });
-      btn.addEventListener('click', () => ctx.ui.lightbox(src, s.screenshotAlt(item.name)), { signal });
+      btn.addEventListener('click', () => openPhotos(ctx, media, item.name, screenshots, index), { signal });
       btn.append(img);
       gallery.append(btn);
     }
@@ -348,7 +372,7 @@ export function openExtensionDrawer(
 }
 
 function buildMetaAndReleasesFold(
-  ctx: WebUiPanelContext,
+  ctx: CompassContext,
   services: CompassServices,
   item: Entry,
   rawPkg: Package | undefined,
@@ -358,7 +382,7 @@ function buildMetaAndReleasesFold(
 ): HTMLDetailsElement {
   const s = services.getStrings();
   const platform = services.getPlatform();
-  const installable = isInstallableKind(rawPkg?.kind);
+  const installable = services.canInstall && isInstallableKind(rawPkg?.kind);
   const meta = item.metadata;
 
   const fold = ctx.ui.h('details', 'un-cmp-fold');
@@ -460,6 +484,8 @@ function buildMetaAndReleasesFold(
       const releases = await services.loadReleases(item.id, signal);
       if (signal.aborted || seq !== reqSeq) return;
       relWrap.replaceChildren(ctx.ui.section(s.releaseHistoryHeading, s.releasesTotalNote(releases.length)));
+      if (ctx.standalone) relWrap.append(ctx.ui.h('p', 'un-cmp-muted', services.isZh()
+        ? '内置历史快照，可能不含最新版本。' : 'Bundled history may not include the latest release.'));
       if (!releases.length) {
         relWrap.append(ctx.ui.placeholder(s.noReleasesInSnapshot));
         return;
@@ -488,7 +514,7 @@ function buildMetaAndReleasesFold(
 }
 
 function buildDiscussionFold(
-  ctx: WebUiPanelContext,
+  ctx: CompassContext,
   services: CompassServices,
   item: Entry,
   signal: AbortSignal,
@@ -549,7 +575,7 @@ function buildDiscussionFold(
         feed.replaceChildren(ctx.ui.placeholder(s.noCommentBody));
         return;
       }
-      feed.replaceChildren(ctx.ui.h('div', 'un-cmp-muted un-cmp-num', s.liveCommentsLabel(new Date().toLocaleString(s.locale))));
+      feed.replaceChildren(ctx.ui.h('div', 'un-cmp-muted un-cmp-num', ctx.standalone ? (services.isZh() ? '内置讨论快照' : 'Bundled discussion snapshot') : s.liveCommentsLabel(new Date().toLocaleString(s.locale))));
 
       let offset = 0;
       const moreBtn = ctx.ui.button('', { size: 'sm' });

@@ -15,7 +15,14 @@ permissions:
   id-token: write
 
 jobs:
+  windows:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-win-overlay.yml
+    with:
+      source_ref: ${{ inputs.tag || github.ref }}
   release:
+    needs: windows
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -27,7 +34,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install dependencies
@@ -38,11 +45,10 @@ jobs:
 
       - name: Resolve version and channel
         id: meta
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-zA-Z.-]+)?$ ]] || exit 1
           VERSION="${TAG#v}"
           PKG_VERSION="$(node -p "require('./package.json').version")"
           if [ "$VERSION" != "$PKG_VERSION" ]; then
@@ -59,10 +65,22 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Include the tested Windows x64 helper
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-helper
+          path: overlay/windows
+
       - name: Pack tarball
         id: pack
         run: |
           TARBALL="$(npm pack --ignore-scripts | tail -n 1)"
+          test "$(stat -c %s "$TARBALL")" -lt 10000000
+          tar -tzf "$TARBALL" > "$RUNNER_TEMP/package-files"
+          for file in compass-overlay-win32.exe compass-overlay-win32.exe.config Microsoft.Web.WebView2.Core.dll Microsoft.Web.WebView2.Wpf.dll WebView2Loader.dll; do
+            grep -Fxq "package/overlay/windows/$file" "$RUNNER_TEMP/package-files"
+          done
+          grep -Fxq 'package/overlay/compass-overlay-macos' "$RUNNER_TEMP/package-files"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
           ls -lh "$TARBALL"
 
@@ -95,7 +113,8 @@ jobs:
             git worktree add --orphan -b gh-pages /tmp/gh-pages-out
           fi
           for f in dist/index.html dist/client.js dist/style.css data/enhanced-catalog.json data/release-history.json data/discussions.json; do
-            if [ -f "$f" ]; then cp "$f" /tmp/gh-pages-out/; fi
+            test -s "$f"
+            cp "$f" /tmp/gh-pages-out/
           done
           touch /tmp/gh-pages-out/.nojekyll
           git -C /tmp/gh-pages-out add -A

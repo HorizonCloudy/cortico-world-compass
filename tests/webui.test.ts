@@ -96,6 +96,8 @@ test('official-tags-first classification fixes regex misclassifications and expo
   const qq2Tags = extractOfficialTags(byId.get('cortico-world-qq2')!).map((t) => t.id);
   assert.ok(qq2Tags.includes('external-setup'));
   assert.ok(qq2Tags.includes('unofficial-api'));
+  assert.deepEqual(extractOfficialTags({ tags: ['local', 'external-setup', 'unsafe', 'unofficial-api'] })
+    .filter(tag => tag.onCard).slice(0, 2).map(tag => tag.id), ['unsafe', 'unofficial-api']);
 
 });
 
@@ -192,12 +194,13 @@ test('every catalog package has an exact lookup ahead of scoped name collisions'
 test('natural-language queries retrieve relevant packages across the catalog categories', () => {
   const options = { platform: 'darwin', compatibleOnly: false } as const;
   const scenarios = [
-    ['发消息到微信', 'cortico-world-wechat'],
+    // The Windows notifier has no outbound tool. The ClawBot declaration includes wechat_send.
+    ['发消息到微信', 'cortico-world-wechat-claw'],
     ['找个可以陪我看B站视频的', 'cortico-world-bili-video-pro'],
     ['把文字读出来', 'cortico-world-doubao-tts'],
     ['看看今天天气怎么样', 'coopani-world-weather'],
     ['今天抽一张牌', 'cortico-world-daily-tarot'],
-    ['想跑个团', 'cortico-world-fun'],
+    ['想跑个团', 'cortico-world-qiqi-mini-games'],
     ['陪我玩 Minecraft', 'cortico-world-minecraft'],
     ['给我画张图', 'cortico-world-draw-alont1'],
     ['网页搜索 浏览器', 'cortico-world-browser'],
@@ -296,7 +299,7 @@ test('the live market defines membership, versions and download counts', () => {
   assert.equal(live.generatedAt, now.toISOString());
   assert.deepEqual(live.packages.map(pkg => pkg.id), [old.id, 'cortico-world-new']);
   assert.equal(live.packages[0]?.score.downloads, 21);
-  assert.equal(live.packages[0]?.score.adjusted, 9);
+  assert.equal(live.packages[0]?.score.weekly, 9);
   assert.deepEqual(live.packages[0]?.tools, old.tools);
   assert.equal(live.packages[1]?.score.downloads, null);
   const updated = mergeLiveMarket([{ hits: [{ ...hit, version: '99.0.0' }] }], catalog, now);
@@ -483,7 +486,7 @@ test('incomplete first black horse issue still has unranked candidates with know
   const market = mergeLiveMarket([{ hits }], null, now);
   assert.equal(prepareRankingIssue(market, 'rising', +now, { a: 8 }, { b: 0, c: 5 }), null);
   const preview = prepareRankingPreview(market, 'rising', +now, { a: 8 }, { b: 0, c: 5 });
-  assert.deepEqual(preview.catalog.packages.map(pkg => [pkg.id, pkg.score.adjusted]), [['a', null], ['b', 0], ['c', 5]]);
+  assert.deepEqual(preview.catalog.packages.map(pkg => [pkg.id, pkg.score.weekly]), [['a', null], ['b', 0], ['c', 5]]);
   assert.equal(preview.source, 'registry');
 });
 

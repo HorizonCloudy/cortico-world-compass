@@ -3,10 +3,12 @@ import { withoutSupportContacts } from './evidence.ts';
 import { topics } from './topics.ts';
 import type { Catalog, Package } from './types.ts';
 
-export type MarketResponse = { hits: ExtensionSearchHit[]; index?: MarketIndex; partial?: boolean };
+export const validCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+export type MarketResponse = { hits: (ExtensionSearchHit & { created?: string })[]; index?: MarketIndex; partial?: boolean };
 
 export function retainRankingCounts(responses: readonly MarketResponse[], previous: Catalog | null, now: Date): void {
-  if (!previous || previous.generatedAt.slice(0, 10) !== now.toISOString().slice(0, 10)) return;
+  if (!previous || previous.source !== 'host' || previous.generatedAt.slice(0, 10) !== now.toISOString().slice(0, 10)) return;
   const known = new Map(previous.packages.map(pkg => [pkg.id, pkg.score]));
   for (const { hits } of responses) {
     for (const hit of hits) {
@@ -14,8 +16,8 @@ export function retainRankingCounts(responses: readonly MarketResponse[], previo
       if (!score) continue;
       hit.downloads = {
         ...hit.downloads,
-        month: hit.downloads?.month ?? score.downloads ?? undefined,
-        week: hit.downloads?.week ?? score.adjusted ?? undefined,
+        month: validCount(hit.downloads?.month) ? hit.downloads.month : score.downloads ?? undefined,
+        week: validCount(hit.downloads?.week) ? hit.downloads.week : score.weekly ?? undefined,
       };
     }
   }
@@ -51,7 +53,7 @@ export function mergeLiveMarket(responses: readonly MarketResponse[], enrichment
     const section = hit.kind === 'provider' || hit.kind === 'bot' ? 'infra'
       : verified?.section ?? titleTopic?.[1] ?? currentTopics[0]?.[1] ?? 'web_work';
     const os = hit.os ?? verified?.os ?? [];
-    const downloads = hit.downloads?.month ?? null;
+    const downloads = validCount(hit.downloads?.month) ? hit.downloads.month : null;
     const repository = hit.links.repository ?? old?.metadata?.repository;
     const repoOwner = repository?.match(/^(?:git\+)?https?:\/\/github\.com\/([a-z\d-]+)\//i)?.[1];
     const author = humanAuthor(hit.author) ?? humanAuthor(old?.metadata?.author)
@@ -61,32 +63,40 @@ export function mergeLiveMarket(responses: readonly MarketResponse[], enrichment
       if (tags.includes(tag) && !setup.some(item => item.label === label)) setup.push({ label, evidence: tag });
     }
     const signals = (verified?.signals ?? []).filter(item => item.label !== '官方指定替代');
+    if (hit.note && !signals.some(s => s.label === '市场备注')) signals.push({ label: '市场备注', evidence: hit.note, penalty: 0 });
     if (hit.supersededBy) signals.push({ label: '官方指定替代', evidence: hit.supersededBy, penalty: 0 });
-    const created = old?.metadata?.created;
+    const created = hit.created ?? old?.metadata?.created;
     const newDays = responses.find(row => row.index?.newDays !== undefined)?.index?.newDays ?? 14;
     const age = now.getTime() - Date.parse(created ?? '');
-    const freshDate = hit.isNew ? created ?? hit.date
-      : hit.isNew === undefined && age >= 0 && age <= newDays * day ? created : undefined;
+    const freshDate = hit.isNew !== false && age >= 0 && age <= newDays * day ? created : undefined;
+    // The host's isNew proves eligibility, not the first release date. Its date field is the latest version.
+    const fresh = freshDate ? [{ date: freshDate, reason: '首次发布' }]
+      : hit.isNew && !created && hit.date && Date.parse(hit.date) <= now.getTime()
+        ? [{ date: hit.date, reason: '官方新品标记（日期为当前版本）' }] : [];
     const archive = npmArchiveFor(hit.name, hit.version);
     return {
       id: hit.name, version: hit.version, name, description, kind: hit.kind ?? 'world', section,
       group: verified?.group ?? titleTopic?.[0] ?? null, topics: [...new Set([...(verified?.topics ?? []), ...currentTopics.map(([label]) => label)])],
-      tags, os, implicitWinOnly: false, osEvidence: null, setup, signals,
-      context: verified?.context ?? { label: '上下文未核实', chars: null, tools: hit.summary?.tools ?? null },
+      tags, os, implicitWinOnly: !os.length && !!verified?.implicitWinOnly, osEvidence: verified?.osEvidence ?? null, setup, signals,
+      context: {
+        ...(verified?.context ?? { label: '上下文未核实', chars: null, tools: hit.summary?.tools ?? null }),
+        toolTokens: hit.summary?.toolTokens ?? verified?.context.toolTokens,
+        envPromptTokens: hit.summary?.envPromptTokens ?? verified?.context.envPromptTokens,
+      },
       tools: verified?.tools ?? null, events: verified?.events ?? null,
-      fresh: freshDate ? [{ date: freshDate, reason: '近期首次发布' }] : [],
+      fresh,
       score: { downloadStatus: downloads === null ? 'missing' : 'observed',
-        window: downloads === null ? null : window, downloads, releases: null, adjusted: hit.downloads?.week ?? null,
+        window: downloads === null ? null : window, downloads, releases: null, weekly: validCount(hit.downloads?.week) ? hit.downloads.week : null,
         official: hit.official === true, certified: hit.certified === true, up: hit.rating?.up ?? 0, down: hit.rating?.down ?? 0 },
       metadata: { author, maintainers: hit.maintainers,
-        license: hit.license, keywords: hit.keywords, published: hit.date, created: verified?.metadata?.created,
-        comments: hit.rating?.comments, repository, screenshots: hit.screenshots },
+        license: hit.license, keywords: hit.keywords ?? verified?.metadata?.keywords, published: hit.date, created,
+        comments: hit.rating?.comments, repository, screenshots: hit.screenshots ?? verified?.metadata?.screenshots },
       sources: { market: verified?.sources.market ?? hit.links.npm ?? `https://www.npmjs.com/package/${hit.name}`,
         npm: hit.links.npm ?? `https://www.npmjs.com/package/${hit.name}`, archive, discussion: hit.rating?.discussion,
-        changelog: hit.changelog?.url, icon: hit.icon },
+        changelog: hit.changelog?.url, icon: hit.icon ?? verified?.sources.icon },
     };
   });
-  return { schema: 1, generatedAt: now.toISOString(), officialNewDays: responses.find(row => row.index?.newDays !== undefined)?.index?.newDays ?? 14,
+  return { schema: 1, source: 'host', generatedAt: now.toISOString(), officialNewDays: responses.find(row => row.index?.newDays !== undefined)?.index?.newDays ?? 14,
     universe: packages.length, coverage: { details: packages.filter(pkg => pkg.tools !== null).length, histories: 0,
       downloads: packages.filter(pkg => pkg.score.downloads !== null).length, stale: 0,
       missing: packages.filter(pkg => pkg.tools === null).length }, packages };

@@ -18,10 +18,12 @@ export function createRankingDownloadCache() {
       entry = { day, counts: new Map() };
       cache.set(window, entry);
     }
-    const missing = force ? names : names.filter(name => !entry.counts.has(name));
+    const unique = [...new Set(names)];
+    const missing = force ? unique : unique.filter(name => !entry.counts.has(name));
     const fresh = await fetchRankingDownloads(missing, window, now, fetcher);
     // Concurrent refreshes may have added other results while this request was in flight.
     for (const [name, count] of Object.entries(fresh.counts)) entry.counts.set(name, count);
+    if (force) return { ...fresh, counts: { ...fresh.counts } };
     return {
       ...fresh,
       counts: Object.fromEntries(names.flatMap(name => {
@@ -71,9 +73,13 @@ async function fetchRankingDownloads(
             if (response.status < 500) break;
             continue;
           }
-          const data = await response.json() as Record<string, { downloads?: number } | null> & { downloads?: number };
+          type Point = { downloads?: number; start?: string; end?: string; package?: string };
+          const data = await response.json() as Record<string, Point | null> & Point;
           retry = retry.filter(name => {
-            const count = (retry.length === 1 ? data : data?.[name])?.downloads;
+            const point = retry.length === 1 ? data : data?.[name];
+            if (!point || (point.package !== undefined && point.package !== name)
+              || ((point.start || point.end) && point.start + ':' + point.end !== range)) return true;
+            const count = point.downloads;
             if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return true;
             result[name] = count;
             return false;

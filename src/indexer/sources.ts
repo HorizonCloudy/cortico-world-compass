@@ -9,7 +9,7 @@ export type Index = {
 export type Listed = {
   version: string; kind: string; description?: string; displayName?: string; publisher?: string;
   maintainers?: string[]; author?: string; license?: string; keywords?: string[]; created?: string; published?: string; deprecated?: string | boolean;
-  declaredTags?: string[]; os?: string[]; summary?: { tools?: number }; icon?: string; screenshots?: string[];
+  declaredTags?: string[]; os?: string[]; summary?: { tools?: number; envPromptTokens?: number; toolTokens?: number }; downloads?: { month?: number; week?: number }; icon?: string; screenshots?: string[];
   locales?: Record<string, { displayName?: string; description?: string }>;
   discussion?: { up: number; down: number; url: string; comments: number };
   changelog?: { versions: string[]; url?: string }; links?: { repository?: string };
@@ -26,7 +26,6 @@ export type Registry = {
     os?: string[]; dist?: { tarball?: string; unpackedSize?: number; fileCount?: number }; dependencies?: Record<string, string>; _npmUser?: { name?: string }; cortico?: { api?: number } }>;
   repository?: { url?: string };
 };
-export type Downloads = { downloads: number; start: string; end: string };
 export const packagePath = (id: string) => 'packages/' + id.split('/').map(encodeURIComponent).join('__') + '.json';
 export type Comment = {
   id: string; author: string | null; body: string; createdAt: string; replies?: Comment[];
